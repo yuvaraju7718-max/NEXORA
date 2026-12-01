@@ -46,9 +46,12 @@ export default function App() {
   const [ollama, setOllama] = usePersistentState<OllamaSettings>('nexora.ollama', DEFAULT_OLLAMA_SETTINGS)
 
   const ollamaSettings = normalizeOllamaSettings(ollama)
-  const modelLabel = ollamaSettings.enabled
-    ? ollamaSettings.model || 'Ollama (local)'
-    : (MODELS.find((option) => option.id === settings.model)?.label ?? MODELS[0]!.label)
+  const modelLabel =
+    ollamaSettings.mode === 'local'
+      ? 'Local tools'
+      : ollamaSettings.mode === 'ollama'
+        ? ollamaSettings.model || 'Ollama (local)'
+        : (MODELS.find((option) => option.id === settings.model)?.label ?? MODELS[0]!.label)
 
   const agent = useAgent((result) => {
     const entry: HistoryItem = {

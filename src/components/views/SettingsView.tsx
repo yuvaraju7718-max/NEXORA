@@ -5,7 +5,7 @@ import { Badge, Field, SectionCard, Toggle } from '../ui/controls'
 import { Button } from '../ui/Button'
 import { ViewFrame } from './ViewFrame'
 import type { Theme } from '../../hooks/useTheme'
-import { getAgentEndpoint, getAgentTransport } from '../../lib/agent'
+const ENV_AGENT_ENDPOINT = import.meta.env.VITE_AGENT_ENDPOINT as string | undefined
 import { fetchOllamaModels, type OllamaSettings } from '../../lib/ollama'
 import type { DesktopInfo } from '../../vite-env'
 
@@ -39,8 +39,18 @@ export function SettingsView({
   const model = MODELS.find((option) => option.id === settings.model) ?? MODELS[0]!
   const hasKey = apiKey.key.trim().length > 0
   const masked = hasKey ? `••••••••${apiKey.key.slice(-4)}` : 'No key configured'
-  const transport = getAgentTransport()
+  const isDesktopOllama = typeof window !== 'undefined' && !!window.nexora?.isDesktop && ollama.mode === 'ollama'
+  const transport = ENV_AGENT_ENDPOINT
+    ? 'remote'
+    : isDesktopOllama
+      ? 'desktop'
+      : ollama.mode === 'ollama'
+        ? 'ollama'
+        : ollama.mode === 'local'
+          ? 'local'
+          : 'simulation'
   const live = transport !== 'simulation'
+  const agentEndpoint = ENV_AGENT_ENDPOINT ?? (ollama.mode === 'ollama' ? ollama.endpoint : ollama.mode === 'local' ? ollama.localEndpoint : null)
   const [ollamaModels, setOllamaModels] = useState<string[]>([])
   const [ollamaStatus, setOllamaStatus] = useState<'idle' | 'loading' | 'ok' | 'error'>('idle')
   const [ollamaError, setOllamaError] = useState<string | null>(null)
@@ -317,7 +327,7 @@ export function SettingsView({
               ['Interface', 'Waterglass UI'],
               ['Transport', transport === 'ollama' ? 'Ollama (local)' : transport === 'local' ? 'Local tools' : transport === 'desktop' ? 'Desktop bridge' : live ? 'Live endpoint' : 'Simulated agent'],
               ['Model', ollama.mode === 'ollama' ? ollama.model || 'Not selected' : ollama.mode === 'local' ? 'Workspace tools (no AI key)' : model.label],
-              ['Endpoint', transport === 'desktop' ? 'Electron IPC → Ollama' : live ? (getAgentEndpoint() ?? '—') : 'local simulation'],
+              ['Endpoint', transport === 'desktop' ? 'Electron IPC → Ollama' : live ? (agentEndpoint ?? '—') : 'local simulation'],
               ['Stack', 'React 19 · Vite · Tailwind 4'],
             ].map(([label, value]) => (
               <div key={label} className="flex items-baseline justify-between gap-3">
