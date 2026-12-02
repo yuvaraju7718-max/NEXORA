@@ -10,7 +10,7 @@ export interface DesktopInfo {
 }
 
 export interface DesktopAgentEvent {
-  type: 'status' | 'task' | 'token' | 'done' | 'error'
+  type: 'status' | 'task' | 'token' | 'approval' | 'done' | 'error'
   [key: string]: unknown
 }
 
@@ -29,10 +29,11 @@ declare global {
           onStatus: (status: import('./types').OrbState) => void
           onTask: (task: import('./types').AgentTask) => void
           onToken: (delta: string) => void
+          onApproval?: (request: import('./types').ApprovalRequest) => void
           onDone: () => void
           onError: (message: string) => void
         },
-      ) => { cancel: () => void }
+      ) => { cancel: () => void; respond?: (approvalId: string, decision: 'approve' | 'deny') => void }
     }
   }
 }

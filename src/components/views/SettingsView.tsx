@@ -10,8 +10,8 @@ import { fetchOllamaModels, type OllamaSettings } from '../../lib/ollama'
 import type { DesktopInfo } from '../../vite-env'
 
 const AUTONOMY_COPY: Record<Autonomy, string> = {
-  safe: 'Read-only tools run freely. Anything that writes or changes state asks first.',
-  ask: 'Safe commands auto-run; risky commands and file writes need your approval.',
+  safe: 'Read-only tools run freely. File writes and terminal commands are blocked.',
+  ask: 'Read-only tools auto-run; writes, scripts and commands wait for your approval.',
   auto: 'Everything runs without prompting. Fastest, and the easiest way to lose work.',
 }
 

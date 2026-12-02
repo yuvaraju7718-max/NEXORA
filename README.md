@@ -65,7 +65,8 @@ npm run agent:ollama # local Ollama bridge on :8788
 - **Command composer** — Enter to send, Shift+Enter for newline, file
   attachments, Web Speech API voice input, stop/cancel.
 - **Task panel** — live task title, progress, activity, per-step status,
-  elapsed time and error surfacing. Slides in as a drawer below `xl`.
+  elapsed time, error surfacing and an approve/deny card for gated tools. Slides
+  in as a drawer below `xl`.
 - **Quick actions** — Create project, Open browser, Run terminal, Manage files,
   Explore models.
 - **Projects** — search, create and run a project.
@@ -109,6 +110,12 @@ src/
 electron/
   main.mjs                   native window, IPC handlers, navigation policy
   preload.cjs                isolated window.nexora bridge
+server/
+  agent-core.mjs             Ollama chat streaming + model listing
+  ollama-agent.mjs           Ollama SSE bridge (:8788)
+  tool-agent-core.mjs        local intent parsing, task model, approvals
+  workspace-tools.mjs        sandboxed file/search/write/command tools
+  local-agent.mjs            local tools SSE bridge + approval endpoint (:8789)
 scripts/
   dev-desktop.mjs            Vite + Electron dev launcher
   mock-agent.mjs             SSE test backend
@@ -118,9 +125,10 @@ scripts/
 
 NEXORA has two local no-key modes in **Settings → Agent**:
 
-- **Local tools** — `npm run agent:local` (`:8789`). Runs real workspace actions:
-  list/read/search files and run safe shell commands (respecting Autonomy). No
-  LLM, no API key.
+- **Local tools** — `npm run agent:local` (`:8789`). Runs real workspace tools
+  with no LLM and no API key: list, read (with line ranges), file-name search,
+  content grep, stat, package-script discovery, write/append, exact-text edit,
+  mkdir, run a package script and run safe shell commands.
 - **Ollama** — `npm run agent:ollama` (`:8788`) + a pulled Ollama model. Streams
   real LLM tokens locally.
 
@@ -138,6 +146,45 @@ npm run dev
 Both stream through the same `AgentEvent` contract, so chat, task panel,
 history and cancel behave the same. The Electron bridge can run Ollama over IPC.
 
+### Autonomy and approvals
+
+Local tools honour **Settings → Autonomy**:
+
+| Mode   | Read-only tools | Writes, edits, mkdir, scripts, commands |
+| ------ | --------------- | --------------------------------------- |
+| Safe   | run             | blocked with a permission error         |
+| Ask    | run             | pause and show an approval card         |
+| Auto   | run             | run immediately                         |
+
+In Ask mode the task panel shows **Approval required** with a preview of the
+exact file content or command. Approve or Deny continues the same run; the
+server holds the request for up to five minutes. The protocol is:
+
+```
+POST /api/agent   { prompt, autonomy, runId }
+  → SSE { type: "approval", request: { id, tool, title, detail, preview } }
+POST /api/approve { runId, approvalId, decision: "approve" | "deny" }
+```
+
+Destructive shell patterns are always blocked regardless of Autonomy, paths are
+resolved inside `NEXORA_WORKDIR` (the repo root by default), and writes are
+capped at 400 KB.
+
+Try:
+
+```text
+list files
+read README.md
+read src/App.tsx lines 1-40
+grep "useState" in src
+package scripts
+write notes.md: hello world
+replace "hello" with "hi" in notes.md
+mkdir scratch
+run: git status --short
+script build
+```
+
 ## Connecting a real agent
 
 The UI never talks to a model directly. It only consumes `AgentHandlers` from
@@ -148,6 +195,7 @@ export interface AgentHandlers {
   onStatus: (status: OrbState) => void
   onTask: (task: AgentTask) => void
   onToken: (delta: string) => void
+  onApproval?: (request: ApprovalRequest) => void  // optional, gated tools
   onDone: () => void
   onError: (message: string) => void
 }
@@ -179,9 +227,14 @@ type AgentEvent =
   | { type: 'status'; status: 'idle' | 'listening' | 'thinking' | 'executing' | 'completed' }
   | { type: 'task'; task: AgentTask }          // same shape as src/types.ts
   | { type: 'token'; delta: string }           // streamed assistant text
+  | { type: 'approval'; request: ApprovalRequest }
   | { type: 'done' }
   | { type: 'error'; message: string }
 ```
+
+`ApprovalRequest` is `{ id, tool, title, detail?, preview? }`. When a backend
+sends one, NEXORA shows the approval card and answers with
+`POST <agent endpoint with /agent → /approve>` using the same `runId`.
 
 SSE example:
 
@@ -223,8 +276,11 @@ disables ambient motion.
 
 ## Notes
 
-- Runs are simulated by default. Enable local Ollama for free real streaming, or
-  point `VITE_AGENT_ENDPOINT` at a backend that speaks the AgentEvent protocol.
+- Runs are simulated by default. Enable local tools for real workspace actions
+  with no key, local Ollama for real streaming, or point `VITE_AGENT_ENDPOINT`
+  at a backend that speaks the AgentEvent protocol.
+- Local tools execute inside `NEXORA_WORKDIR` only. Review approvals before
+  accepting writes or commands; Auto mode skips that check.
 - API keys entered in this web build stay in `localStorage`; the desktop build
   is intended to store them with OS-level encryption.
 - No telemetry. Network calls only happen when you explicitly configure an agent

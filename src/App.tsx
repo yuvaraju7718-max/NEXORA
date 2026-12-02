@@ -210,7 +210,13 @@ export default function App() {
           </main>
 
           <div className="hidden w-[340px] shrink-0 xl:block xl:w-[356px]">
-            <TaskPanel task={agent.task} status={agent.status} onCancel={agent.cancel} />
+            <TaskPanel
+              task={agent.task}
+              status={agent.status}
+              approval={agent.approval}
+              onCancel={agent.cancel}
+              onRespond={agent.respond}
+            />
           </div>
         </div>
 
@@ -257,7 +263,9 @@ export default function App() {
               <TaskPanel
                 task={agent.task}
                 status={agent.status}
+                approval={agent.approval}
                 onCancel={agent.cancel}
+                onRespond={agent.respond}
                 onClose={() => setPanelOpen(false)}
               />
             </motion.div>

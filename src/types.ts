@@ -33,6 +33,14 @@ export interface AgentTask {
   finishedAt?: number
 }
 
+export interface ApprovalRequest {
+  id: string
+  tool: string
+  title: string
+  detail?: string
+  preview?: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'user' | 'assistant'

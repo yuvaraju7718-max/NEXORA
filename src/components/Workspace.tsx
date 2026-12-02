@@ -2,11 +2,14 @@ import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import {
   Braces,
+  Check,
   FolderSearch,
   Globe,
   LayoutTemplate,
   MessageSquare,
+  ShieldAlert,
   SquareTerminal,
+  X,
   type LucideIcon,
 } from 'lucide-react'
 import type { UseAgent } from '../hooks/useAgent'
@@ -90,6 +93,27 @@ export function Workspace({
             onListeningChange={onListeningChange}
             onNotice={notify}
           />
+
+          {agent.approval ? (
+            <div className="mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-[rgb(var(--accent)/0.3)] bg-[rgb(var(--accent)/0.08)] px-3 py-2 xl:hidden">
+              <div className="flex min-w-0 items-center gap-2">
+                <ShieldAlert size={14} strokeWidth={1.9} className="shrink-0 text-[rgb(var(--accent))]" />
+                <p className="truncate text-[11.5px] text-muted">
+                  Approval required: <span className="font-medium text-[rgb(var(--ink))]">{agent.approval.title}</span>
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                <Button variant="primary" size="sm" onClick={() => agent.respond('approve')}>
+                  <Check size={12} strokeWidth={2.4} />
+                  Approve
+                </Button>
+                <Button variant="ghost" size="sm" onClick={() => agent.respond('deny')}>
+                  <X size={12} strokeWidth={2.4} />
+                  Deny
+                </Button>
+              </div>
+            </div>
+          ) : null}
 
           {empty ? (
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2">

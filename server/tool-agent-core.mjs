@@ -1,202 +1,307 @@
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
-import fs from 'node:fs/promises'
-import path from 'node:path'
+import {
+  LIMITS,
+  editFileSafe,
+  formatBytes,
+  isDeniedCommand,
+  listTree,
+  makeDirSafe,
+  readFileSafe,
+  readPackageScripts,
+  runCommand,
+  searchContents,
+  searchPaths,
+  statPathSafe,
+  writeFileSafe,
+} from './workspace-tools.mjs'
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const snapshot = (task) => JSON.parse(JSON.stringify(task))
 
-const MAX_READ_BYTES = 120_000
-const MAX_TREE_ENTRIES = 120
-const MAX_CMD_OUTPUT = 24_000
-const COMMAND_TIMEOUT_MS = 60_000
+const READ_ONLY = new Set(['tree', 'read', 'search', 'grep', 'stat', 'scripts', 'help'])
 
-const DENY_PATTERNS = [
-  /\brm\s+-rf\b/i,
-  /\bdel\s+\/[sq]\b/i,
-  /\brmdir\s+\/s\b/i,
-  /\bformat\b/i,
-  /\bshutdown\b/i,
-  /\breboot\b/i,
-  /\bmkfs\b/i,
-  /\bdd\s+if=/i,
-  /:\(\)\s*\{\s*:|:&\s*\};:/, // fork bomb
-  /\bRemove-Item\b.*\b-Recurse\b.*\b-Force\b/i,
-]
+/* ------------------------------------------------------------------ */
+/*  Natural-language parsing                                           */
+/* ------------------------------------------------------------------ */
 
-function safeResolve(workdir, target = '.') {
-  const root = path.resolve(workdir)
-  const resolved = path.resolve(root, target)
-  const rel = path.relative(root, resolved)
-  if (rel.startsWith('..') || path.isAbsolute(rel)) {
-    throw new Error('Path escapes the workspace root')
+function takePath(input) {
+  const value = String(input ?? '').trim()
+  if (!value) return { path: '', rest: '' }
+
+  const quote = value[0]
+  if (quote === '"' || quote === "'" || quote === '`') {
+    const end = value.indexOf(quote, 1)
+    if (end !== -1) return { path: value.slice(1, end), rest: value.slice(end + 1).trim() }
   }
-  return { root, resolved, rel: rel || '.' }
+
+  const match = value.match(/^(\S+)([\s\S]*)$/)
+  return { path: (match?.[1] ?? '').replace(/:$/, ''), rest: (match?.[2] ?? '').trim() }
 }
 
-async function listTree(workdir, target = '.', depth = 2) {
-  const { resolved, rel } = safeResolve(workdir, target)
-  const entries = []
-  async function walk(dir, prefix, level) {
-    if (entries.length >= MAX_TREE_ENTRIES || level > depth) return
-    let items = []
-    try {
-      items = await fs.readdir(dir, { withFileTypes: true })
-    } catch (error) {
-      entries.push(`${prefix}[unreadable: ${error instanceof Error ? error.message : 'error'}]`)
-      return
-    }
-    items.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name))
-    for (const item of items) {
-      if (entries.length >= MAX_TREE_ENTRIES) break
-      if (['node_modules', '.git', 'dist', '.vite'].includes(item.name)) continue
-      const mark = item.isDirectory() ? '/' : ''
-      entries.push(`${prefix}${item.name}${mark}`)
-      if (item.isDirectory() && level < depth) {
-        await walk(path.join(dir, item.name), `${prefix}  `, level + 1)
-      }
+function stripQuotes(value) {
+  const text = String(value ?? '').trim()
+  if (text.length >= 2) {
+    const first = text[0]
+    const last = text[text.length - 1]
+    if ((first === '"' || first === "'" || first === '`') && first === last) {
+      return text.slice(1, -1)
     }
   }
-  await walk(resolved, '', 0)
-  return { rel, entries }
+  return text
 }
 
-async function readFileSafe(workdir, target) {
-  const { resolved, rel } = safeResolve(workdir, target)
-  const stat = await fs.stat(resolved)
-  if (!stat.isFile()) throw new Error('Target is not a file')
-  const buf = await fs.readFile(resolved)
-  const clipped = buf.subarray(0, MAX_READ_BYTES)
-  const text = clipped.toString('utf8')
-  return {
-    rel,
-    size: stat.size,
-    truncated: buf.length > MAX_READ_BYTES,
-    text,
-  }
+function extractFence(input) {
+  const match = String(input ?? '').match(/```[^\n]*\r?\n([\s\S]*?)\r?\n?```/)
+  return match ? match[1] : null
 }
 
-async function searchFiles(workdir, query, target = '.') {
-  const { resolved } = safeResolve(workdir, target)
-  const q = query.toLowerCase()
-  const hits = []
-  async function walk(dir) {
-    if (hits.length >= 40) return
-    let items = []
-    try { items = await fs.readdir(dir, { withFileTypes: true }) } catch { return }
-    for (const item of items) {
-      if (hits.length >= 40) break
-      if (['node_modules', '.git', 'dist', '.vite'].includes(item.name)) continue
-      const full = path.join(dir, item.name)
-      const rel = path.relative(path.resolve(workdir), full).replaceAll('\\', '/')
-      if (item.name.toLowerCase().includes(q) || rel.toLowerCase().includes(q)) {
-        hits.push(rel + (item.isDirectory() ? '/' : ''))
-      }
-      if (item.isDirectory()) await walk(full)
-    }
-  }
-  await walk(resolved)
-  return hits
+function cleanContent(rest) {
+  const fence = extractFence(rest)
+  if (fence !== null) return fence
+  return rest
+    .replace(/^(?::|=|->|with\s+content\s*:|content\s*:|with)\s*/i, '')
+    .trim()
 }
 
-function isDeniedCommand(command) {
-  return DENY_PATTERNS.some((pattern) => pattern.test(command))
+function parseLineRange(rest) {
+  const range = rest.match(/(?:lines?\s*)?(\d+)\s*(?:-|–|—|\bto\b|\.\.)\s*(\d+)/i)
+  if (range) return { startLine: Number(range[1]), endLine: Number(range[2]) }
+  const single = rest.match(/^lines?\s+(\d+)$/i)
+  if (single) return { startLine: Number(single[1]) }
+  return {}
 }
 
-function runCommand(command, workdir, signal) {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, {
-      cwd: workdir,
-      shell: true,
-      env: process.env,
-      windowsHide: true,
-    })
-    let output = ''
-    const append = (chunk) => {
-      if (output.length >= MAX_CMD_OUTPUT) return
-      output += chunk.toString()
-      if (output.length > MAX_CMD_OUTPUT) output = output.slice(0, MAX_CMD_OUTPUT) + '\n…[truncated]'
-    }
-    child.stdout.on('data', append)
-    child.stderr.on('data', append)
-    const timer = setTimeout(() => {
-      child.kill('SIGTERM')
-      resolve({ output: output + '\n[timeout]', code: 124 })
-    }, COMMAND_TIMEOUT_MS)
-    const onAbort = () => {
-      child.kill('SIGTERM')
-    }
-    signal?.addEventListener('abort', onAbort, { once: true })
-    child.on('error', (error) => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      reject(error)
-    })
-    child.on('close', (code) => {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', onAbort)
-      resolve({ output, code: code ?? 0 })
-    })
-  })
-}
+const RESERVED_TARGETS = /^(?:the\s+)?(?:files|workspace|folder|directory|tree|project|root)$/i
 
-function detectIntent(prompt) {
-  const p = prompt.trim()
+export function parseIntent(prompt) {
+  const p = String(prompt ?? '').trim()
   const lower = p.toLowerCase()
 
-  const readMatch = p.match(/(?:read|open|show|cat)\s+(?:file\s+)?["`']?([^\n"`']+\.[\w]+)["`']?/i)
-  if (readMatch) return { kind: 'read', target: readMatch[1].trim() }
-
-  const searchMatch = p.match(/(?:find|search|locate|where(?:'s| is)?)\s+(?:file(?:s)?\s+)?["`']?([^"`'\n]+)["`']?/i)
-  if (searchMatch && !/(run|command|terminal|npm|git|build)/.test(lower)) {
-    return { kind: 'search', query: searchMatch[1].trim().replace(/[?.!]+$/, '') }
+  if (/^(?:help|commands|what can you do|capabilities)\b/.test(lower)) {
+    return { kind: 'help' }
   }
 
-  if (/(list|show|tree|what(?:'s| is)? in|files in|folder structure|workspace files)/.test(lower)) {
-    const pathMatch = p.match(/(?:in|under|for)\s+["`']?([./\w-]+)["`']?/i)
-    return { kind: 'tree', target: pathMatch?.[1]?.trim() || '.' }
+  if (/^(?:package\s+scripts|npm\s+scripts|list\s+scripts|show\s+scripts|scripts)\b/.test(lower)) {
+    return { kind: 'scripts' }
   }
 
-  const cmdMatch = p.match(/(?:run|execute|command)\s*[:`]\s*(.+)$/i) || p.match(/^[$>]\s*(.+)$/)
-  if (cmdMatch) return { kind: 'command', command: cmdMatch[1].trim() }
+  const scriptMatch = p.match(/^(?:run\s+script|script|package\s+script)\s+["'`]?([^\s"'`]+)["'`]?\s*$/i)
+  if (scriptMatch) return { kind: 'script', script: scriptMatch[1] }
 
-  if (/^(npm|pnpm|yarn|git|node|python|pip|cargo|go)\b/.test(lower)) {
+  const replaceMatch = p.match(
+    /^(?:replace|edit)\s+(["'`])([\s\S]*?)\1\s+(?:with|by|->|=>)\s+(["'`])([\s\S]*?)\3\s+in\s+(.+)$/i,
+  )
+  if (replaceMatch) {
+    const { path: target } = takePath(replaceMatch[5])
+    if (target) {
+      return {
+        kind: 'edit',
+        target,
+        find: replaceMatch[2],
+        replace: replaceMatch[4],
+        all: /\ball\b/i.test(replaceMatch[5]),
+      }
+    }
+  }
+
+  if (/^(?:edit|patch)\s+/i.test(p) && /<<<[\s\S]*===/.test(p)) {
+    const firstLine = p.split(/\r?\n/)[0]
+    const target = takePath(firstLine.replace(/^(?:edit|patch)\s+/i, '')).path
+    const block = p.match(/<<<\s*\r?\n?([\s\S]*?)\r?\n?===\s*\r?\n?([\s\S]*?)\r?\n?>>>/)
+    if (target && block) {
+      return {
+        kind: 'edit',
+        target,
+        find: block[1],
+        replace: block[2],
+        all: /\ball\b/i.test(firstLine),
+      }
+    }
+  }
+
+  if (/^(?:mkdir|make\s+dir(?:ectory)?|create\s+(?:dir(?:ectory)?|folder))\b/i.test(p)) {
+    const target = takePath(
+      p.replace(/^(?:mkdir|make\s+dir(?:ectory)?|create\s+(?:dir(?:ectory)?|folder))\b/i, ''),
+    ).path
+    if (target) return { kind: 'mkdir', target }
+  }
+
+  if (/^(?:write|create|overwrite|save|append)\b/i.test(p)) {
+    const keyword = lower.match(/^(write|create|overwrite|save|append)\b/)?.[1] ?? 'write'
+    const kind = keyword === 'append' ? 'append' : 'write'
+    const after = p.replace(/^(?:write|create|overwrite|save|append)\b\s*(?:file\s+)?/i, '')
+
+    const inline = after.match(/^([^\s:]+):(?![/\\])([\s\S]*)$/)
+    if (inline) {
+      const fence = extractFence(inline[2])
+      return { kind, target: inline[1], content: fence !== null ? fence : cleanContent(inline[2]) }
+    }
+
+    const { path: target, rest } = takePath(after)
+    if (target) {
+      const fence = extractFence(after)
+      const content = fence !== null ? fence : cleanContent(rest)
+      return { kind, target, content }
+    }
+  }
+
+  if (/^(?:read|cat|open|view)\b/i.test(p)) {
+    const after = p.replace(/^(?:read|cat|open|view)\b\s*(?:file\s+)?/i, '')
+    const { path: target, rest } = takePath(after)
+    if (target) return { kind: 'read', target, ...parseLineRange(rest) }
+  }
+
+  if (/^show\s+/i.test(p)) {
+    const after = p.replace(/^show\s+(?:file\s+)?/i, '')
+    const { path: target, rest } = takePath(after)
+    if (target) {
+      if (RESERVED_TARGETS.test(target)) return { kind: 'tree', target: '.' }
+      if (/\.[\w]+$/.test(target) || /[\\/]/.test(target)) {
+        return { kind: 'read', target, ...parseLineRange(rest) }
+      }
+      return { kind: 'tree', target }
+    }
+  }
+
+  const grepPrefix = p.match(/^(?:grep|search\s+(?:contents|inside|in\s+files)|find\s+in\s+files)\b\s*/i)
+  if (grepPrefix) {
+    let rest = p.slice(grepPrefix[0].length).trim()
+    const inMatch = rest.match(/^(.*)\s+in\s+(.+)$/i)
+    let target = '.'
+    if (inMatch) {
+      rest = inMatch[1]
+      target = takePath(inMatch[2]).path || '.'
+    }
+    const query = stripQuotes(rest.replace(/^for\s+/i, ''))
+    if (query) return { kind: 'grep', query, target }
+  }
+
+  const searchMatch = p.match(/^(?:find|search|locate|where(?:'s| is)?)\s+(?:file(?:s)?\s+)?(.+)$/i)
+  if (searchMatch) {
+    const query = stripQuotes(searchMatch[1].replace(/^for\s+/i, '')).replace(/[?.!]+$/, '')
+    if (query) return { kind: 'search', query }
+  }
+
+  if (
+    /^(?:list|ls|dir|tree)\b/i.test(p) ||
+    /^(?:show|what(?:'s| is)?\s+in)\s+(?:the\s+)?(?:files|workspace|folder|directory|tree|project)\b/i.test(p) ||
+    /\b(folder structure|workspace files|list files)\b/i.test(lower)
+  ) {
+    const inMatch = p.match(/(?:\bin|\bunder|\bfor)\s+(["'`]?)([^\s"'`]+)\1/i)
+    let target = inMatch?.[2] ?? '.'
+    if (RESERVED_TARGETS.test(target)) target = '.'
+    if (target === '.') {
+      const after = p.replace(/^(?:list|ls|dir|tree)\b\s*/i, '')
+      const candidate = takePath(after).path
+      if (candidate && !RESERVED_TARGETS.test(candidate)) target = candidate
+    }
+    return { kind: 'tree', target }
+  }
+
+  const statMatch = p.match(/^(?:stat|info|details|describe)\s+(?:file\s+)?(.+)$/i)
+  if (statMatch) {
+    const target = takePath(statMatch[1]).path
+    if (target) return { kind: 'stat', target }
+  }
+
+  const commandMatch = p.match(/^(?:run|exec|execute)\s*:\s*([\s\S]+)$/i) || p.match(/^[$>]\s*([\s\S]+)$/)
+  if (commandMatch) return { kind: 'command', command: commandMatch[1].trim() }
+
+  if (/^(?:npm|pnpm|yarn|bun|git|node|npx|python|python3|pip|cargo|go|tsc)\b/.test(lower)) {
     return { kind: 'command', command: p }
   }
 
-  return { kind: 'chat' }
+  const bareRun = p.match(/^(?:run|exec|execute)\s+(.+)$/i)
+  if (
+    bareRun &&
+    /^(?:npm|pnpm|yarn|bun|git|node|npx|python|python3|pip|cargo|go|tsc|ls|dir|pwd|echo|cat|type|where|rg)\b/i.test(
+      bareRun[1],
+    )
+  ) {
+    return { kind: 'command', command: bareRun[1].trim() }
+  }
+
+  return { kind: 'help' }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Task model                                                         */
+/* ------------------------------------------------------------------ */
+
+const TOOL_LABEL = {
+  tree: 'List workspace files',
+  read: 'Read file',
+  search: 'Search file names',
+  grep: 'Search file contents',
+  write: 'Write file',
+  append: 'Append to file',
+  edit: 'Edit file',
+  mkdir: 'Create directory',
+  stat: 'Inspect path',
+  scripts: 'List package scripts',
+  script: 'Run package script',
+  command: 'Run command',
+  help: 'Explain capabilities',
+}
+
+const TOOL_DETAIL = {
+  tree: 'Walking the real workspace tree',
+  read: 'Reading the file inside the workspace sandbox',
+  search: 'Matching paths by name',
+  grep: 'Scanning text files for matches',
+  write: 'Creating or overwriting a workspace file',
+  append: 'Adding text to the end of a file',
+  edit: 'Replacing exact text inside a file',
+  mkdir: 'Creating a directory in the workspace',
+  stat: 'Reading size, type and modified time',
+  scripts: 'Reading scripts from package.json',
+  script: 'Running a package.json script',
+  command: 'Running in the workspace with a 60s timeout',
+  help: 'Describing the available local tools',
+}
+
+function taskTitle(intent) {
+  switch (intent.kind) {
+    case 'tree':
+      return `List ${intent.target === '.' ? 'workspace' : intent.target}`
+    case 'read':
+      return `Read ${intent.target}`
+    case 'search':
+      return `Search for ${intent.query}`
+    case 'grep':
+      return `Search contents for ${intent.query}`
+    case 'write':
+      return `Write ${intent.target}`
+    case 'append':
+      return `Append to ${intent.target}`
+    case 'edit':
+      return `Edit ${intent.target}`
+    case 'mkdir':
+      return `Create ${intent.target}`
+    case 'stat':
+      return `Inspect ${intent.target}`
+    case 'scripts':
+      return 'List package scripts'
+    case 'script':
+      return `Run script ${intent.script}`
+    case 'command':
+      return 'Run workspace command'
+    default:
+      return 'Local agent help'
+  }
 }
 
 export function createTask(prompt, intent) {
-  const title =
-    intent.kind === 'read' ? `Read ${intent.target}` :
-    intent.kind === 'search' ? `Search for ${intent.query}` :
-    intent.kind === 'tree' ? 'Inspect workspace' :
-    intent.kind === 'command' ? 'Run workspace command' :
-    'Local agent response'
-  const steps =
-    intent.kind === 'command'
-      ? [
-          { title: 'Validate command', detail: 'Checking safety and workspace scope' },
-          { title: 'Execute command', detail: 'Running in the workspace' },
-          { title: 'Report output', detail: 'Streaming results' },
-        ]
-      : intent.kind === 'chat'
-        ? [
-            { title: 'Understand request', detail: 'Parsing the prompt' },
-            { title: 'Prepare response', detail: 'Using local agent capabilities' },
-            { title: 'Report output', detail: 'Streaming results' },
-          ]
-        : [
-            { title: 'Understand request', detail: 'Parsing the prompt' },
-            { title: 'Inspect workspace', detail: 'Reading real files safely' },
-            { title: 'Report output', detail: 'Streaming results' },
-          ]
+  const validateTitle = intent.kind === 'command' ? 'Validate command' : READ_ONLY.has(intent.kind) ? 'Validate request' : 'Check permissions'
   return {
     id: randomUUID(),
-    title,
+    title: taskTitle(intent),
     status: 'pending',
-    steps: steps.map((s, i) => ({ id: `step-${i}`, status: 'pending', ...s })),
+    steps: [
+      { id: 'step-0', title: validateTitle, detail: 'Applying Autonomy and safety policy', status: 'pending' },
+      { id: 'step-1', title: TOOL_LABEL[intent.kind] ?? 'Run tool', detail: TOOL_DETAIL[intent.kind], status: 'pending' },
+      { id: 'step-2', title: 'Report output', detail: 'Streaming results', status: 'pending' },
+    ],
     activity: 'Preparing…',
     startedAt: Date.now(),
   }
@@ -206,107 +311,313 @@ function emitTask(emit, task) {
   emit({ type: 'task', task: snapshot(task) })
 }
 
-export async function runLocalToolAgent({ prompt, workdir = process.cwd(), autonomy = 'ask' }, emit, signal) {
-  const intent = detectIntent(prompt)
+/* ------------------------------------------------------------------ */
+/*  Approvals & activity                                               */
+/* ------------------------------------------------------------------ */
+
+function approvalRequest(intent) {
+  switch (intent.kind) {
+    case 'write':
+    case 'append':
+      return {
+        tool: intent.kind,
+        title: `${intent.kind === 'append' ? 'Append to' : 'Write'} ${intent.target}`,
+        detail:
+          intent.kind === 'append'
+            ? 'This adds text to the end of a workspace file.'
+            : 'This creates or overwrites a workspace file.',
+        preview: intent.content ? intent.content.slice(0, 800) : '(empty file)',
+      }
+    case 'edit':
+      return {
+        tool: 'edit',
+        title: `Edit ${intent.target}`,
+        detail: 'This replaces exact text inside a workspace file.',
+        preview: `- ${intent.find.slice(0, 300)}\n+ ${String(intent.replace).slice(0, 300)}`,
+      }
+    case 'mkdir':
+      return {
+        tool: 'mkdir',
+        title: `Create directory ${intent.target}`,
+        detail: 'This creates a new directory inside the workspace.',
+      }
+    case 'script':
+      return {
+        tool: 'script',
+        title: `Run package script "${intent.script}"`,
+        detail: 'This executes a script defined in package.json.',
+      }
+    case 'command':
+      return {
+        tool: 'command',
+        title: 'Run workspace command',
+        detail: 'This executes a shell command inside the workspace.',
+        preview: intent.command,
+      }
+    default:
+      return { tool: intent.kind, title: taskTitle(intent) }
+  }
+}
+
+async function authorize(intent, context) {
+  const { autonomy, requestApproval, signal, setActivity } = context
+
+  if (autonomy === 'safe') {
+    throw new Error(
+      'Blocked by Autonomy: Safe mode is read-only. Switch to Ask or Auto in Settings to run write or terminal tools.',
+    )
+  }
+
+  if (autonomy === 'auto') return
+
+  // Ask mode without an approval channel (older callers) keeps the previous
+  // behaviour of running the tool, so nothing silently breaks.
+  if (typeof requestApproval !== 'function') return
+
+  setActivity('Waiting for approval')
+  const request = {
+    id: randomUUID(),
+    ...approvalRequest(intent),
+  }
+  const approved = await requestApproval(request)
+  if (signal?.aborted) return
+  if (!approved) throw new Error('Approval denied. Nothing was changed.')
+  setActivity('Approved — continuing')
+}
+
+function activityFor(intent) {
+  switch (intent.kind) {
+    case 'tree':
+      return `Listing ${intent.target === '.' ? 'workspace' : intent.target}`
+    case 'read':
+      return `Reading ${intent.target}`
+    case 'search':
+      return `Searching for ${intent.query}`
+    case 'grep':
+      return `Searching contents for ${intent.query}`
+    case 'write':
+      return `Writing ${intent.target}`
+    case 'append':
+      return `Appending to ${intent.target}`
+    case 'edit':
+      return `Editing ${intent.target}`
+    case 'mkdir':
+      return `Creating ${intent.target}`
+    case 'stat':
+      return `Inspecting ${intent.target}`
+    case 'scripts':
+      return 'Reading package scripts'
+    case 'script':
+      return `Running script ${intent.script}`
+    case 'command':
+      return `Running: ${intent.command}`
+    default:
+      return 'Preparing local help'
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Tool execution                                                     */
+/* ------------------------------------------------------------------ */
+
+function fenced(text) {
+  return '```\n' + String(text).replace(/```/g, '``\\`') + '\n```'
+}
+
+async function executeIntent(intent, context) {
+  const { workdir, signal, setActivity } = context
+
+  switch (intent.kind) {
+    case 'tree': {
+      const { rel, entries } = await listTree(workdir, intent.target, 2)
+      const lines = [`Workspace tree for \`${rel}\`:\n`, ...entries.map((entry) => `- ${entry}`)]
+      if (!entries.length) lines.push('(empty)')
+      if (entries.length >= LIMITS.MAX_TREE_ENTRIES) {
+        lines.push(`\n…showing first ${LIMITS.MAX_TREE_ENTRIES} entries.`)
+      }
+      return lines.join('\n')
+    }
+
+    case 'read': {
+      const file = await readFileSafe(workdir, intent.target, {
+        startLine: intent.startLine,
+        endLine: intent.endLine,
+      })
+      const label = file.range
+        ? `lines ${file.range.from}–${file.range.to} of ${file.range.total}`
+        : `${formatBytes(file.size)}`
+      return (
+        `File \`${file.rel}\` (${label}${file.truncated ? ' · truncated' : ''}):\n\n` +
+        fenced(file.text || '(empty file)')
+      )
+    }
+
+    case 'search': {
+      const hits = await searchPaths(workdir, intent.query, intent.target)
+      return hits.length
+        ? `Found ${hits.length} path match(es) for "${intent.query}":\n\n${hits.map((hit) => `- ${hit}`).join('\n')}`
+        : `No files matched "${intent.query}" in the workspace.`
+    }
+
+    case 'grep': {
+      const hits = await searchContents(workdir, intent.query, intent.target)
+      return hits.length
+        ? `Found ${hits.length} content match(es) for "${intent.query}":\n\n${hits
+            .map((hit) => `- \`${hit.path}:${hit.line}\` ${hit.text}`)
+            .join('\n')}`
+        : `No file contents matched "${intent.query}".`
+    }
+
+    case 'write':
+    case 'append': {
+      const result = await writeFileSafe(workdir, intent.target, intent.content, {
+        append: intent.kind === 'append',
+      })
+      const action = result.appended ? 'Appended to' : 'Wrote'
+      const preview = intent.content.trim()
+        ? `\n\n${fenced(intent.content.slice(0, 800))}`
+        : ''
+      return `${action} \`${result.rel}\` (${formatBytes(result.bytes)}${result.created ? ' · new file' : ''}).${preview}`
+    }
+
+    case 'edit': {
+      const result = await editFileSafe(workdir, intent.target, intent.find, intent.replace, {
+        all: intent.all,
+      })
+      return `Updated \`${result.rel}\` — ${result.replacements} replacement(s).`
+    }
+
+    case 'mkdir': {
+      const result = await makeDirSafe(workdir, intent.target)
+      return result.created ? `Created directory \`${result.rel}\`.` : `Directory \`${result.rel}\` already exists.`
+    }
+
+    case 'stat': {
+      const info = await statPathSafe(workdir, intent.target)
+      return [
+        `Path \`${info.rel}\``,
+        `- Type: ${info.type}`,
+        `- Size: ${formatBytes(info.size)}`,
+        `- Modified: ${info.modified}`,
+      ].join('\n')
+    }
+
+    case 'scripts': {
+      const pkg = await readPackageScripts(workdir)
+      const names = Object.keys(pkg.scripts)
+      return (
+        `Package scripts${pkg.name ? ` for \`${pkg.name}\`` : ''} (${pkg.manager}):\n\n` +
+        (names.length
+          ? names.map((name) => `- \`${pkg.manager} run ${name}\` — ${pkg.scripts[name]}`).join('\n')
+          : '_No scripts defined in package.json._')
+      )
+    }
+
+    case 'script': {
+      if (isDeniedCommand(intent.script)) throw new Error('Command blocked by safety policy.')
+      const pkg = await readPackageScripts(workdir)
+      if (!pkg.scripts[intent.script]) {
+        const names = Object.keys(pkg.scripts)
+        throw new Error(
+          `No package script named "${intent.script}".${names.length ? ` Available: ${names.join(', ')}.` : ''}`,
+        )
+      }
+      setActivity(`Running ${pkg.manager} run ${intent.script}`)
+      const result = await runCommand(`${pkg.manager} run ${intent.script}`, workdir, signal)
+      return (
+        `$ ${pkg.manager} run ${intent.script}\nExit code: ${result.code}\n\n` +
+        fenced(result.output || '(no output)')
+      )
+    }
+
+    case 'command': {
+      if (isDeniedCommand(intent.command)) throw new Error('Command blocked by safety policy.')
+      const result = await runCommand(intent.command, workdir, signal)
+      return (
+        `Command: \`${intent.command}\`\nExit code: ${result.code}\n\n` +
+        fenced(result.output || '(no output)')
+      )
+    }
+
+    default: {
+      const { entries } = await listTree(workdir, '.', 1)
+      return [
+        'I run real local workspace tools with no API key.',
+        '',
+        'Read-only (always allowed):',
+        '- `list files`',
+        '- `read README.md`',
+        '- `read src/App.tsx lines 1-40`',
+        '- `search agent`',
+        '- `grep "useState" in src`',
+        '- `stat package.json`',
+        '- `package scripts`',
+        '',
+        'Change the workspace (Ask needs approval, Auto runs directly):',
+        '- `write notes.md: hello world`',
+        '- `append notes.md: more text`',
+        '- `replace "old" with "new" in notes.md`',
+        '- `mkdir src/components`',
+        '- `run: git status --short`',
+        '- `script build`',
+        '',
+        'Current workspace top level:',
+        ...entries.slice(0, 20).map((entry) => `- ${entry}`),
+      ].join('\n')
+    }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/*  Entry point                                                        */
+/* ------------------------------------------------------------------ */
+
+export async function runLocalToolAgent({ prompt, workdir = process.cwd(), autonomy = 'ask' }, emit, signal, options = {}) {
+  const intent = parseIntent(prompt)
   const task = createTask(prompt, intent)
-  const safeEmit = (event) => { if (!signal?.aborted) emit(event) }
+  const safeEmit = (event) => {
+    if (!signal?.aborted) emit(event)
+  }
+  const setActivity = (activity) => {
+    task.activity = activity
+    emitTask(safeEmit, task)
+  }
 
   safeEmit({ type: 'status', status: 'thinking' })
   emitTask(safeEmit, task)
-  await sleep(150)
+  await sleep(120)
   if (signal?.aborted) return
 
   task.status = 'running'
   task.steps[0].status = 'running'
-  task.activity = task.steps[0].detail
   safeEmit({ type: 'status', status: 'executing' })
-  emitTask(safeEmit, task)
-  await sleep(120)
+  setActivity('Validating request')
+  await sleep(80)
   if (signal?.aborted) return
-  task.steps[0].status = 'completed'
 
   try {
-    if (intent.kind === 'tree') {
-      task.steps[1].status = 'running'
-      task.activity = 'Listing workspace files'
-      emitTask(safeEmit, task)
-      const { rel, entries } = await listTree(workdir, intent.target, 2)
-      task.steps[1].status = 'completed'
-      task.steps[2].status = 'running'
-      task.activity = 'Reporting output'
-      emitTask(safeEmit, task)
-      const lines = [`Workspace tree for \`${rel}\`:\n`, ...entries.map((e) => `- ${e}`)]
-      if (entries.length >= MAX_TREE_ENTRIES) lines.push(`\n…showing first ${MAX_TREE_ENTRIES} entries.`)
-      safeEmit({ type: 'token', delta: lines.join('\n') })
-    } else if (intent.kind === 'read') {
-      task.steps[1].status = 'running'
-      task.activity = `Reading ${intent.target}`
-      emitTask(safeEmit, task)
-      const file = await readFileSafe(workdir, intent.target)
-      task.steps[1].status = 'completed'
-      task.steps[2].status = 'running'
-      task.activity = 'Reporting output'
-      emitTask(safeEmit, task)
-      safeEmit({
-        type: 'token',
-        delta:
-          `File \`${file.rel}\` (${file.size} bytes${file.truncated ? ', truncated' : ''}):\n\n` +
-          '```\n' + file.text.replace(/```/g, '``\\`') + '\n```',
+    if (!READ_ONLY.has(intent.kind)) {
+      await authorize(intent, {
+        autonomy,
+        requestApproval: options.requestApproval,
+        signal,
+        setActivity,
       })
-    } else if (intent.kind === 'search') {
-      task.steps[1].status = 'running'
-      task.activity = `Searching for ${intent.query}`
-      emitTask(safeEmit, task)
-      const hits = await searchFiles(workdir, intent.query)
-      task.steps[1].status = 'completed'
-      task.steps[2].status = 'running'
-      task.activity = 'Reporting output'
-      emitTask(safeEmit, task)
-      safeEmit({
-        type: 'token',
-        delta: hits.length
-          ? `Found ${hits.length} match(es) for "${intent.query}":\n\n${hits.map((h) => `- ${h}`).join('\n')}`
-          : `No files matched "${intent.query}" in the workspace.`,
-      })
-    } else if (intent.kind === 'command') {
-      task.steps[1].status = 'running'
-      task.activity = `Running: ${intent.command}`
-      emitTask(safeEmit, task)
-      if (isDeniedCommand(intent.command)) {
-        throw new Error('Command blocked by safety policy.')
-      }
-      if (autonomy === 'safe') {
-        throw new Error('Autonomy is set to Safe mode; terminal commands require Ask or Auto.')
-      }
-      const result = await runCommand(intent.command, workdir, signal)
       if (signal?.aborted) return
-      task.steps[1].status = 'completed'
-      task.steps[2].status = 'running'
-      task.activity = 'Reporting output'
-      emitTask(safeEmit, task)
-      safeEmit({
-        type: 'token',
-        delta:
-          `Command: \`${intent.command}\`\nExit code: ${result.code}\n\n` +
-          '```\n' + (result.output || '(no output)').replace(/```/g, '``\\`') + '\n```',
-      })
-    } else {
-      task.steps[1].status = 'running'
-      task.activity = 'Preparing local response'
-      emitTask(safeEmit, task)
-      const { entries } = await listTree(workdir, '.', 1)
-      task.steps[1].status = 'completed'
-      task.steps[2].status = 'running'
-      task.activity = 'Reporting output'
-      emitTask(safeEmit, task)
-      safeEmit({
-        type: 'token',
-        delta:
-          `I can run real local workspace actions with no API key.\n\n` +
-          `Try:\n- \`list files\`\n- \`read README.md\`\n- \`search agent\`\n- \`run: git status --short\`\n\n` +
-          `Current workspace top level:\n${entries.slice(0, 20).map((e) => `- ${e}`).join('\n')}`,
-      })
     }
+
+    task.steps[0].status = 'completed'
+    task.steps[1].status = 'running'
+    setActivity(activityFor(intent))
+    emitTask(safeEmit, task)
+
+    const delta = await executeIntent(intent, { workdir, signal, setActivity })
+    if (signal?.aborted) return
+
+    task.steps[1].status = 'completed'
+    task.steps[2].status = 'running'
+    setActivity('Reporting output')
+    if (delta) safeEmit({ type: 'token', delta })
 
     if (signal?.aborted) return
     for (const step of task.steps) if (step.status !== 'completed') step.status = 'completed'

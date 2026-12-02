@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
-import { Check, Circle, CircleX, Clock, LoaderCircle, ShieldCheck, Square, SquareTerminal, X } from 'lucide-react'
-import type { AgentTask, OrbState, StepStatus } from '../types'
+import { Check, Circle, CircleX, Clock, LoaderCircle, ShieldAlert, ShieldCheck, Square, SquareTerminal, X } from 'lucide-react'
+import type { AgentTask, ApprovalRequest, OrbState, StepStatus } from '../types'
 import { cn, formatElapsed } from '../lib/cn'
 import { Orb } from './Orb'
 import { Badge } from './ui/controls'
@@ -65,12 +65,16 @@ const STATUS_TEXT: Record<StepStatus, string> = {
 export function TaskPanel({
   task,
   status,
+  approval,
   onCancel,
+  onRespond,
   onClose,
 }: {
   task: AgentTask | null
   status: OrbState
+  approval?: ApprovalRequest | null
   onCancel: () => void
+  onRespond?: (decision: 'approve' | 'deny') => void
   onClose?: () => void
 }) {
   const elapsed = useElapsed(task?.startedAt, task?.finishedAt)
@@ -150,6 +154,36 @@ export function TaskPanel({
               </div>
               {running ? <div className="shimmer-bar mt-2 h-[3px] w-full rounded-full" /> : null}
             </div>
+
+            {approval ? (
+              <div className="rounded-xl border border-[rgb(var(--accent)/0.35)] bg-[rgb(var(--accent)/0.08)] p-3">
+                <div className="flex items-start gap-2.5">
+                  <ShieldAlert size={16} strokeWidth={1.9} className="mt-0.5 shrink-0 text-[rgb(var(--accent))]" />
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[10px] uppercase tracking-[0.16em] text-muted">Approval required</p>
+                    <p className="mt-1 text-[12.5px] font-medium leading-snug">{approval.title}</p>
+                    {approval.detail ? (
+                      <p className="mt-1 text-[11.5px] leading-relaxed text-muted">{approval.detail}</p>
+                    ) : null}
+                    {approval.preview ? (
+                      <pre className="scroll-slim mt-2 max-h-28 overflow-auto whitespace-pre-wrap break-words rounded-lg border border-[rgb(var(--glass-border)/0.12)] bg-[rgb(var(--glass-base)/0.45)] p-2 text-[11px] leading-relaxed text-muted">
+                        {approval.preview}
+                      </pre>
+                    ) : null}
+                    <div className="mt-3 flex items-center gap-2">
+                      <Button variant="primary" size="sm" onClick={() => onRespond?.('approve')}>
+                        <Check size={13} strokeWidth={2.4} />
+                        Approve
+                      </Button>
+                      <Button variant="ghost" size="sm" onClick={() => onRespond?.('deny')}>
+                        <X size={13} strokeWidth={2.4} />
+                        Deny
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ) : null}
 
             <div>
               <p className="mb-2.5 text-[10.5px] uppercase tracking-[0.18em] text-muted">Steps</p>

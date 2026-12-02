@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { AgentTask, ChatMessage, OrbState } from '../types'
+import type { AgentTask, ApprovalRequest, ChatMessage, OrbState } from '../types'
 import { runAgent, type AgentRun } from '../lib/agent'
 import { uid } from '../lib/cn'
 
@@ -8,9 +8,11 @@ export interface UseAgent {
   task: AgentTask | null
   status: OrbState
   busy: boolean
+  approval: ApprovalRequest | null
   send: (prompt: string) => void
   cancel: () => void
   reset: () => void
+  respond: (decision: 'approve' | 'deny') => void
 }
 
 export interface AgentRunResult {
@@ -26,11 +28,13 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
   const [task, setTask] = useState<AgentTask | null>(null)
   const [status, setStatus] = useState<OrbState>('idle')
   const [busy, setBusy] = useState(false)
+  const [approval, setApproval] = useState<ApprovalRequest | null>(null)
 
   const runRef = useRef<AgentRun | null>(null)
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
   const taskRef = useRef<AgentTask | null>(null)
+  const approvalRef = useRef<ApprovalRequest | null>(null)
   const onRunEndRef = useRef(onRunEnd)
   const endRunRef = useRef<((status: 'completed' | 'error', summary: string) => void) | null>(null)
 
@@ -72,6 +76,9 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     }
     endRunRef.current = recordEnd
 
+    approvalRef.current = null
+    setApproval(null)
+
     setMessages((prev) => [
       ...prev,
       { id: uid(), role: 'user', content: prompt, createdAt: Date.now() },
@@ -99,8 +106,14 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
           ),
         )
       },
+      onApproval: (request) => {
+        approvalRef.current = request
+        if (mountedRef.current) setApproval(request)
+      },
       onDone: () => {
         if (!mountedRef.current) return
+        approvalRef.current = null
+        setApproval(null)
         setMessages((prev) =>
           prev.map((message) =>
             message.id === assistantId ? { ...message, streaming: false } : message,
@@ -113,6 +126,8 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
       },
       onError: (message) => {
         if (!mountedRef.current) return
+        approvalRef.current = null
+        setApproval(null)
         setMessages((prev) =>
           prev.map((item) =>
             item.id === assistantId
@@ -131,6 +146,8 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
   const cancel = useCallback(() => {
     endRunRef.current?.('error', 'Cancelled by user')
     runRef.current?.cancel()
+    approvalRef.current = null
+    setApproval(null)
     busyRef.current = false
     setBusy(false)
     setStatus('idle')
@@ -165,6 +182,8 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
   const reset = useCallback(() => {
     endRunRef.current?.('error', 'Cancelled before completion')
     runRef.current?.cancel()
+    approvalRef.current = null
+    setApproval(null)
     busyRef.current = false
     taskRef.current = null
     setMessages([])
@@ -173,5 +192,13 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     setBusy(false)
   }, [])
 
-  return { messages, task, status, busy, send, cancel, reset }
+  const respond = useCallback((decision: 'approve' | 'deny') => {
+    const current = approvalRef.current
+    if (!current) return
+    approvalRef.current = null
+    setApproval(null)
+    runRef.current?.respond?.(current.id, decision)
+  }, [])
+
+  return { messages, task, status, busy, approval, send, cancel, reset, respond }
 }

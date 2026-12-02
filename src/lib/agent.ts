@@ -1,4 +1,4 @@
-import type { AgentTask, OrbState } from '../types'
+import type { AgentTask, ApprovalRequest, OrbState } from '../types'
 import { uid } from './cn'
 import { loadOllamaSettings } from './ollama'
 
@@ -19,12 +19,15 @@ export interface AgentHandlers {
   onStatus: (status: OrbState) => void
   onTask: (task: AgentTask) => void
   onToken: (delta: string) => void
+  onApproval?: (request: ApprovalRequest) => void
   onDone: () => void
   onError: (message: string) => void
 }
 
 export interface AgentRun {
   cancel: () => void
+  /** Present on live transports that support approval-gated tools. */
+  respond?: (approvalId: string, decision: 'approve' | 'deny') => void
 }
 
 /**
@@ -35,6 +38,7 @@ export type AgentEvent =
   | { type: 'status'; status: OrbState }
   | { type: 'task'; task: AgentTask }
   | { type: 'token'; delta: string }
+  | { type: 'approval'; request: ApprovalRequest }
   | { type: 'done' }
   | { type: 'error'; message: string }
 
@@ -296,7 +300,22 @@ async function pumpStream(
 /**
  * Talks to a real backend. Emits the same `AgentHandlers` events as the local
  * simulation, so the UI is transport-agnostic.
+ *
+ * Approval-gated tools send a `{ type: 'approval' }` frame. The client answers
+ * with `POST <endpoint with /agent → /approve>` and the same `runId`.
  */
+function deriveApprovalEndpoint(endpoint: string): string {
+  try {
+    const base = typeof window !== 'undefined' ? window.location.href : 'http://localhost'
+    const url = new URL(endpoint, base)
+    url.pathname = url.pathname.replace(/\/agent\/?$/, '/approve')
+    url.search = ''
+    return url.toString()
+  } catch {
+    return endpoint
+  }
+}
+
 export function runRemoteAgent(
   endpoint: string,
   prompt: string,
@@ -304,8 +323,21 @@ export function runRemoteAgent(
   config: AgentConfig = {},
 ): AgentRun {
   const controller = new AbortController()
+  const runId = uid()
+  const approvalEndpoint = deriveApprovalEndpoint(endpoint)
   let cancelled = false
   let finished = false
+
+  const respond = (approvalId: string, decision: 'approve' | 'deny') => {
+    if (finished || cancelled) return
+    void fetch(approvalEndpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ runId, approvalId, decision }),
+    }).catch(() => {
+      // The stream will time out and surface an error if this never arrives.
+    })
+  }
 
   const finish = (type: 'done' | 'error', message?: string) => {
     if (finished || cancelled) return
@@ -329,6 +361,9 @@ export function runRemoteAgent(
         break
       case 'token':
         handlers.onToken(event.delta)
+        break
+      case 'approval':
+        handlers.onApproval?.(event.request)
         break
       case 'done':
         finish('done')
@@ -367,6 +402,7 @@ export function runRemoteAgent(
         },
         body: JSON.stringify({
           prompt,
+          runId,
           model: config.model ?? undefined,
           ollamaUrl: config.ollamaUrl ?? undefined,
           autonomy: config.autonomy ?? undefined,
@@ -408,6 +444,7 @@ export function runRemoteAgent(
       finished = true
       controller.abort()
     },
+    respond,
   }
 }
 

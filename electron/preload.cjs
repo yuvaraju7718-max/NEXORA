@@ -16,6 +16,9 @@ function subscribeRun(runID, handlers) {
       case 'token':
         handlers.onToken?.(event.delta ?? '')
         break
+      case 'approval':
+        handlers.onApproval?.(event.request)
+        break
       case 'done':
         handlers.onDone?.()
         ipcRenderer.removeListener('nexora:run-event', listener)
