@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('nexora', {
         prompt,
         model: config?.model ?? '',
         ollamaUrl: config?.ollamaUrl ?? '',
+        autonomy: config?.autonomy ?? 'ask',
       })
       .then((result) => {
         if (cancelled) {
@@ -72,6 +73,9 @@ contextBridge.exposeInMainWorld('nexora', {
         cancelled = true
         unsub()
         if (runID) void ipcRenderer.invoke('nexora:run-cancel', runID)
+      },
+      respond: (approvalId, decision) => {
+        if (runID) void ipcRenderer.invoke('nexora:run-approve', { runID, approvalId, decision })
       },
     }
   },

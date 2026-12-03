@@ -10,6 +10,7 @@ const DEV_URL = process.env.NEXORA_DEV_URL || 'http://localhost:5173'
 let mainWindow = null
 let agentCorePromise = null
 const activeRuns = new Map()
+const pendingApprovals = new Map() // key: `${runID}:${approvalId}` -> { finish }
 
 function getAgentCore() {
   if (!agentCorePromise) {
@@ -142,6 +143,7 @@ function bootstrap() {
     const prompt = typeof payload?.prompt === 'string' ? payload.prompt : ''
     const model = typeof payload?.model === 'string' ? payload.model : ''
     const ollamaUrl = typeof payload?.ollamaUrl === 'string' ? payload.ollamaUrl : ''
+    const autonomy = typeof payload?.autonomy === 'string' ? payload.autonomy : 'ask'
     if (!prompt.trim()) return { error: 'prompt is required' }
 
     const runID = crypto.randomUUID()
@@ -154,10 +156,35 @@ function bootstrap() {
       event.sender.send('nexora:run-event', { runID, event: agentEvent })
     }
 
+    const requestApproval = (approval) =>
+      new Promise((resolve) => {
+        if (controller.signal.aborted) {
+          resolve(false)
+          return
+        }
+        const key = `${runID}:${approval.id}`
+        let settled = false
+        const finish = (approved) => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          controller.signal.removeEventListener('abort', onAbort)
+          pendingApprovals.delete(key)
+          resolve(approved)
+        }
+        const timer = setTimeout(() => finish(false), 5 * 60_000)
+        const onAbort = () => finish(false)
+        controller.signal.addEventListener('abort', onAbort, { once: true })
+        pendingApprovals.set(key, { finish })
+        send({ type: 'approval', request: approval })
+      })
+
     void (async () => {
       try {
         const { runOllamaAgent } = await getAgentCore()
-        await runOllamaAgent({ prompt, model, ollamaUrl }, send, controller.signal)
+        await runOllamaAgent({ prompt, model, ollamaUrl, autonomy }, send, controller.signal, {
+          requestApproval,
+        })
       } catch (error) {
         if (!controller.signal.aborted) {
           const message =
@@ -168,6 +195,12 @@ function bootstrap() {
           send({ type: 'error', message })
         }
       } finally {
+        for (const [key, entry] of pendingApprovals.entries()) {
+          if (key.startsWith(`${runID}:`)) {
+            entry.finish(false)
+            pendingApprovals.delete(key)
+          }
+        }
         activeRuns.delete(runID)
       }
     })()
@@ -175,11 +208,27 @@ function bootstrap() {
     return { runID }
   })
 
+  ipcMain.handle('nexora:run-approve', (_event, payload) => {
+    const runID = typeof payload?.runID === 'string' ? payload.runID : ''
+    const approvalId = typeof payload?.approvalId === 'string' ? payload.approvalId : ''
+    const decision = payload?.decision === 'approve' ? 'approve' : 'deny'
+    const entry = pendingApprovals.get(`${runID}:${approvalId}`)
+    if (!entry) return { ok: false, error: 'No pending approval' }
+    entry.finish(decision === 'approve')
+    return { ok: true }
+  })
+
   ipcMain.handle('nexora:run-cancel', (_event, runID) => {
     const controller = activeRuns.get(runID)
     if (controller) {
       controller.abort()
       activeRuns.delete(runID)
+    }
+    for (const [key, entry] of pendingApprovals.entries()) {
+      if (key.startsWith(`${runID}:`)) {
+        entry.finish(false)
+        pendingApprovals.delete(key)
+      }
     }
     return true
   })

@@ -111,8 +111,8 @@ electron/
   main.mjs                   native window, IPC handlers, navigation policy
   preload.cjs                isolated window.nexora bridge
 server/
-  agent-core.mjs             Ollama chat streaming + model listing
-  ollama-agent.mjs           Ollama SSE bridge (:8788)
+  agent-core.mjs             Ollama chat + workspace tool-calling loop
+  ollama-agent.mjs           Ollama SSE bridge + approvals (:8788)
   tool-agent-core.mjs        local intent parsing, task model, approvals
   workspace-tools.mjs        sandboxed file/search/write/command tools
   local-agent.mjs            local tools SSE bridge + approval endpoint (:8789)
@@ -130,7 +130,9 @@ NEXORA has two local no-key modes in **Settings → Agent**:
   content grep, stat, package-script discovery, write/append, exact-text edit,
   mkdir, run a package script and run safe shell commands.
 - **Ollama** — `npm run agent:ollama` (`:8788`) + a pulled Ollama model. Streams
-  real LLM tokens locally.
+  real LLM tokens locally and can call the same workspace tools (list/read/search
+  contents/stat/scripts/write/edit/mkdir/command) through an Ollama tool-calling
+  loop, with the same Autonomy/approval rules.
 
 ```bash
 # Local tools (no AI model needed)
@@ -144,11 +146,12 @@ npm run dev
 ```
 
 Both stream through the same `AgentEvent` contract, so chat, task panel,
-history and cancel behave the same. The Electron bridge can run Ollama over IPC.
+history, approvals and cancel behave the same. The Electron bridge can run
+Ollama over IPC and forwards approval decisions.
 
 ### Autonomy and approvals
 
-Local tools honour **Settings → Autonomy**:
+Local tools and Ollama tool calls honour **Settings → Autonomy**:
 
 | Mode   | Read-only tools | Writes, edits, mkdir, scripts, commands |
 | ------ | --------------- | --------------------------------------- |
