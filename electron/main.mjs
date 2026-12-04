@@ -144,6 +144,12 @@ function bootstrap() {
     const model = typeof payload?.model === 'string' ? payload.model : ''
     const ollamaUrl = typeof payload?.ollamaUrl === 'string' ? payload.ollamaUrl : ''
     const autonomy = typeof payload?.autonomy === 'string' ? payload.autonomy : 'ask'
+    const messages = Array.isArray(payload?.messages)
+      ? payload.messages
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .map((m) => ({ role: m.role, content: m.content }))
+          .slice(-16)
+      : undefined
     if (!prompt.trim()) return { error: 'prompt is required' }
 
     const runID = crypto.randomUUID()
@@ -182,7 +188,7 @@ function bootstrap() {
     void (async () => {
       try {
         const { runOllamaAgent } = await getAgentCore()
-        await runOllamaAgent({ prompt, model, ollamaUrl, autonomy }, send, controller.signal, {
+        await runOllamaAgent({ prompt, model, ollamaUrl, autonomy, messages }, send, controller.signal, {
           requestApproval,
         })
       } catch (error) {

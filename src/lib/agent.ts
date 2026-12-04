@@ -44,11 +44,17 @@ export type AgentEvent =
 
 const ENV_AGENT_ENDPOINT = import.meta.env.VITE_AGENT_ENDPOINT as string | undefined
 
+export interface AgentHistoryMessage {
+  role: 'user' | 'assistant'
+  content: string
+}
+
 export interface AgentConfig {
   endpoint?: string | null
   model?: string | null
   ollamaUrl?: string | null
   autonomy?: string | null
+  messages?: AgentHistoryMessage[]
 }
 
 export type AgentTransport = 'desktop' | 'ollama' | 'local' | 'remote' | 'simulation'
@@ -406,6 +412,7 @@ export function runRemoteAgent(
           model: config.model ?? undefined,
           ollamaUrl: config.ollamaUrl ?? undefined,
           autonomy: config.autonomy ?? undefined,
+          messages: config.messages?.length ? config.messages : undefined,
         }),
         signal: controller.signal,
       })
@@ -452,12 +459,17 @@ export function runRemoteAgent(
  * Single entry point used by the UI.
  * Priority: env endpoint → desktop Ollama bridge → configured local/ollama endpoint → simulation.
  */
-export function runAgent(prompt: string, handlers: AgentHandlers): AgentRun {
+export function runAgent(
+  prompt: string,
+  handlers: AgentHandlers,
+  options: { messages?: AgentHistoryMessage[] } = {},
+): AgentRun {
   const settings = loadOllamaSettings()
   const config: AgentConfig = {
     model: settings.model,
     ollamaUrl: settings.ollamaUrl,
     autonomy: readAutonomy(),
+    messages: options.messages,
   }
 
   if (ENV_AGENT_ENDPOINT) return runRemoteAgent(ENV_AGENT_ENDPOINT, prompt, handlers, config)

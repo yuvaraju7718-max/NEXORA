@@ -95,6 +95,7 @@ const server = createServer(async (request, response) => {
   let ollamaUrl = DEFAULT_OLLAMA_URL
   let autonomy = 'ask'
   let runId = ''
+  let messages
   try {
     const raw = await readBody(request)
     const parsed = JSON.parse(raw || '{}')
@@ -103,6 +104,12 @@ const server = createServer(async (request, response) => {
     ollamaUrl = typeof parsed.ollamaUrl === 'string' && parsed.ollamaUrl ? parsed.ollamaUrl : ollamaUrl
     autonomy = typeof parsed.autonomy === 'string' ? parsed.autonomy : 'ask'
     runId = typeof parsed.runId === 'string' ? parsed.runId : ''
+    messages = Array.isArray(parsed.messages)
+      ? parsed.messages
+          .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .map((m) => ({ role: m.role, content: String(m.content) }))
+          .slice(-16)
+      : undefined
   } catch {
     json(response, 400, { error: 'Invalid JSON body' })
     return
@@ -157,7 +164,7 @@ const server = createServer(async (request, response) => {
   })
 
   try {
-    await runOllamaAgent({ prompt, model, ollamaUrl, autonomy, workdir: WORKDIR }, send, controller.signal, {
+    await runOllamaAgent({ prompt, model, ollamaUrl, autonomy, workdir: WORKDIR, messages }, send, controller.signal, {
       requestApproval,
     })
   } catch (error) {

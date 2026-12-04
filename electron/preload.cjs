@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('nexora', {
         model: config?.model ?? '',
         ollamaUrl: config?.ollamaUrl ?? '',
         autonomy: config?.autonomy ?? 'ask',
+        messages: Array.isArray(config?.messages) ? config.messages : undefined,
       })
       .then((result) => {
         if (cancelled) {

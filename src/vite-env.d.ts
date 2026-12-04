@@ -24,7 +24,12 @@ declare global {
       listOllamaModels?: (ollamaUrl?: string) => Promise<{ models: string[]; error?: string }>
       run?: (
         prompt: string,
-        config: { model?: string | null; ollamaUrl?: string | null; autonomy?: string | null },
+        config: {
+          model?: string | null
+          ollamaUrl?: string | null
+          autonomy?: string | null
+          messages?: Array<{ role: 'user' | 'assistant'; content: string }>
+        },
         handlers: {
           onStatus: (status: import('./types').OrbState) => void
           onTask: (task: import('./types').AgentTask) => void

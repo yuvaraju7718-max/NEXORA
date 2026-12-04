@@ -425,7 +425,47 @@ function ensureToolStep(task, name, args) {
   return step
 }
 
-export async function runOllamaAgent({ prompt, model, ollamaUrl, autonomy = 'ask', workdir }, emit, signal, options = {}) {
+const MAX_HISTORY_MESSAGES = 16
+const MAX_HISTORY_CHARS = 12_000
+
+function normalizeHistory(messages, prompt) {
+  const system = {
+    role: 'system',
+    content:
+      'You are NEXORA, a local AI agent running inside a workspace. ' +
+      'Use the provided tools to inspect and modify files when the user asks for real workspace actions. ' +
+      'Read-only tools are safe. Write/edit/mkdir/command tools may require approval or be blocked depending on autonomy; respect errors and report them clearly. ' +
+      'Be concise and practical. When you use tools, summarize what you found or changed.',
+  }
+
+  const raw = Array.isArray(messages)
+    ? messages
+        .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+        .map((m) => ({ role: m.role, content: String(m.content).trim() }))
+        .filter((m) => m.content)
+    : []
+
+  const base = raw.length ? raw.slice(-MAX_HISTORY_MESSAGES) : [{ role: 'user', content: String(prompt ?? '') }]
+  const last = base[base.length - 1]
+  if (!last || last.role !== 'user' || last.content !== String(prompt ?? '').trim()) {
+    // Ensure the current prompt is present.
+    if (String(prompt ?? '').trim()) base.push({ role: 'user', content: String(prompt ?? '').trim() })
+  }
+
+  // Cap total chars (keep newest).
+  let total = 0
+  const kept = []
+  for (let i = base.length - 1; i >= 0; i -= 1) {
+    const m = base[i]
+    if (total + m.content.length > MAX_HISTORY_CHARS && kept.length > 0) break
+    kept.unshift(m)
+    total += m.content.length
+  }
+
+  return [system, ...kept.slice(-MAX_HISTORY_MESSAGES)]
+}
+
+export async function runOllamaAgent({ prompt, model, ollamaUrl, autonomy = 'ask', workdir, messages: history }, emit, signal, options = {}) {
   const task = createInitialTask()
   const root = workdir ? path.resolve(workdir) : DEFAULT_WORKDIR
   const safeEmit = (event) => { if (!signal?.aborted) emit(event) }
@@ -443,17 +483,7 @@ export async function runOllamaAgent({ prompt, model, ollamaUrl, autonomy = 'ask
   safeEmit({ type: 'status', status: 'executing' })
   emitTask()
 
-  const messages = [
-    {
-      role: 'system',
-      content:
-        'You are NEXORA, a local AI agent running inside a workspace. ' +
-        'Use the provided tools to inspect and modify files when the user asks for real workspace actions. ' +
-        'Read-only tools are safe. Write/edit/mkdir/command tools may require approval or be blocked depending on autonomy; respect errors and report them clearly. ' +
-        'Be concise and practical. When you use tools, summarize what you found or changed.',
-    },
-    { role: 'user', content: prompt },
-  ]
+  const messages = normalizeHistory(history, prompt)
 
   let sawAnyToken = false
   let tools = TOOL_DEFS

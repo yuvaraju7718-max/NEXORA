@@ -3,6 +3,29 @@ import type { AgentTask, ApprovalRequest, ChatMessage, OrbState } from '../types
 import { runAgent, type AgentRun } from '../lib/agent'
 import { uid } from '../lib/cn'
 
+const MAX_HISTORY_MESSAGES = 16
+const MAX_HISTORY_CHARS = 12_000
+
+function buildHistory(messages: ChatMessage[], prompt: string) {
+  const trimmed = messages
+    .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && !m.streaming)
+    .map((m) => ({ role: m.role, content: m.content.trim() }))
+
+  const next = [...trimmed, { role: 'user' as const, content: prompt }]
+  const capped = next.slice(-MAX_HISTORY_MESSAGES)
+
+  let total = 0
+  const out: Array<{ role: 'user' | 'assistant'; content: string }> = []
+  for (let i = capped.length - 1; i >= 0; i -= 1) {
+    const item = capped[i]
+    const len = item.content.length
+    if (total + len > MAX_HISTORY_CHARS && out.length > 0) break
+    out.unshift(item)
+    total += len
+  }
+  return out
+}
+
 export interface UseAgent {
   messages: ChatMessage[]
   task: AgentTask | null
@@ -35,8 +58,13 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
   const mountedRef = useRef(true)
   const taskRef = useRef<AgentTask | null>(null)
   const approvalRef = useRef<ApprovalRequest | null>(null)
+  const messagesRef = useRef<ChatMessage[]>([])
   const onRunEndRef = useRef(onRunEnd)
   const endRunRef = useRef<((status: 'completed' | 'error', summary: string) => void) | null>(null)
+
+  useEffect(() => {
+    messagesRef.current = messages
+  }, [messages])
 
   useEffect(() => {
     onRunEndRef.current = onRunEnd
@@ -79,6 +107,8 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     approvalRef.current = null
     setApproval(null)
 
+    const history = buildHistory(messagesRef.current, prompt)
+
     setMessages((prev) => [
       ...prev,
       { id: uid(), role: 'user', content: prompt, createdAt: Date.now() },
@@ -89,58 +119,62 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     setBusy(true)
     runRef.current?.cancel()
 
-    runRef.current = runAgent(prompt, {
-      onStatus: (next) => {
-        if (mountedRef.current) setStatus(next)
+    runRef.current = runAgent(
+      prompt,
+      {
+        onStatus: (next) => {
+          if (mountedRef.current) setStatus(next)
+        },
+        onTask: (next) => {
+          taskRef.current = next
+          if (mountedRef.current) setTask(next)
+        },
+        onToken: (delta) => {
+          assistantText += delta
+          if (!mountedRef.current) return
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === assistantId ? { ...message, content: message.content + delta } : message,
+            ),
+          )
+        },
+        onApproval: (request) => {
+          approvalRef.current = request
+          if (mountedRef.current) setApproval(request)
+        },
+        onDone: () => {
+          if (!mountedRef.current) return
+          approvalRef.current = null
+          setApproval(null)
+          setMessages((prev) =>
+            prev.map((message) =>
+              message.id === assistantId ? { ...message, streaming: false } : message,
+            ),
+          )
+          busyRef.current = false
+          setBusy(false)
+          setStatus('idle')
+          recordEnd('completed', assistantText.trim() || 'Run complete.')
+        },
+        onError: (message) => {
+          if (!mountedRef.current) return
+          approvalRef.current = null
+          setApproval(null)
+          setMessages((prev) =>
+            prev.map((item) =>
+              item.id === assistantId
+                ? { ...item, content: item.content || `Something went wrong — ${message}`, streaming: false }
+                : item,
+            ),
+          )
+          busyRef.current = false
+          setBusy(false)
+          setStatus('idle')
+          recordEnd('error', message)
+        },
       },
-      onTask: (next) => {
-        taskRef.current = next
-        if (mountedRef.current) setTask(next)
-      },
-      onToken: (delta) => {
-        assistantText += delta
-        if (!mountedRef.current) return
-        setMessages((prev) =>
-          prev.map((message) =>
-            message.id === assistantId ? { ...message, content: message.content + delta } : message,
-          ),
-        )
-      },
-      onApproval: (request) => {
-        approvalRef.current = request
-        if (mountedRef.current) setApproval(request)
-      },
-      onDone: () => {
-        if (!mountedRef.current) return
-        approvalRef.current = null
-        setApproval(null)
-        setMessages((prev) =>
-          prev.map((message) =>
-            message.id === assistantId ? { ...message, streaming: false } : message,
-          ),
-        )
-        busyRef.current = false
-        setBusy(false)
-        setStatus('idle')
-        recordEnd('completed', assistantText.trim() || 'Run complete.')
-      },
-      onError: (message) => {
-        if (!mountedRef.current) return
-        approvalRef.current = null
-        setApproval(null)
-        setMessages((prev) =>
-          prev.map((item) =>
-            item.id === assistantId
-              ? { ...item, content: item.content || `Something went wrong — ${message}`, streaming: false }
-              : item,
-          ),
-        )
-        busyRef.current = false
-        setBusy(false)
-        setStatus('idle')
-        recordEnd('error', message)
-      },
-    })
+      { messages: history },
+    )
   }, [])
 
   const cancel = useCallback(() => {
