@@ -25,6 +25,7 @@ declare global {
       run?: (
         prompt: string,
         config: {
+          mode?: 'simulation' | 'local' | 'ollama' | null
           model?: string | null
           ollamaUrl?: string | null
           autonomy?: string | null

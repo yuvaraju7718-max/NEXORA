@@ -9,6 +9,7 @@ const DEV_URL = process.env.NEXORA_DEV_URL || 'http://localhost:5173'
 
 let mainWindow = null
 let agentCorePromise = null
+let toolCorePromise = null
 const activeRuns = new Map()
 const pendingApprovals = new Map() // key: `${runID}:${approvalId}` -> { finish }
 
@@ -18,6 +19,14 @@ function getAgentCore() {
     agentCorePromise = import(pathToFileURL(corePath).href)
   }
   return agentCorePromise
+}
+
+function getToolCore() {
+  if (!toolCorePromise) {
+    const corePath = path.join(ROOT, 'server', 'tool-agent-core.mjs')
+    toolCorePromise = import(pathToFileURL(corePath).href)
+  }
+  return toolCorePromise
 }
 
 function isSafeExternal(url) {
@@ -141,6 +150,7 @@ function bootstrap() {
 
   ipcMain.handle('nexora:run-start', async (event, payload) => {
     const prompt = typeof payload?.prompt === 'string' ? payload.prompt : ''
+    const mode = typeof payload?.mode === 'string' ? payload.mode : 'ollama'
     const model = typeof payload?.model === 'string' ? payload.model : ''
     const ollamaUrl = typeof payload?.ollamaUrl === 'string' ? payload.ollamaUrl : ''
     const autonomy = typeof payload?.autonomy === 'string' ? payload.autonomy : 'ask'
@@ -187,16 +197,25 @@ function bootstrap() {
 
     void (async () => {
       try {
-        const { runOllamaAgent } = await getAgentCore()
-        await runOllamaAgent({ prompt, model, ollamaUrl, autonomy, messages }, send, controller.signal, {
-          requestApproval,
-        })
+        if (mode === 'local') {
+          const { runLocalToolAgent } = await getToolCore()
+          await runLocalToolAgent({ prompt, workdir: ROOT, autonomy }, send, controller.signal, {
+            requestApproval,
+          })
+        } else {
+          const { runOllamaAgent } = await getAgentCore()
+          await runOllamaAgent({ prompt, model, ollamaUrl, autonomy, messages }, send, controller.signal, {
+            requestApproval,
+          })
+        }
       } catch (error) {
         if (!controller.signal.aborted) {
           const message =
             error instanceof Error
               ? error.message
-              : 'Ollama request failed. Is `ollama serve` running and the model pulled?'
+              : mode === 'local'
+                ? 'Local agent failed.'
+                : 'Ollama request failed. Is `ollama serve` running and the model pulled?'
           send({ type: 'status', status: 'idle' })
           send({ type: 'error', message })
         }

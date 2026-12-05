@@ -146,9 +146,10 @@ npm run dev
 ```
 
 Both stream through the same `AgentEvent` contract, so chat, task panel,
-history, approvals and cancel behave the same. The Electron bridge can run
-Ollama over IPC and forwards approval decisions. Follow-up prompts include
-recent conversation context (capped) so Ollama can answer in context.
+history, approvals and cancel behave the same. The Electron desktop bridge runs
+both Local tools and Ollama over IPC (no local HTTP bridge required) and
+forwards approval decisions. Follow-up prompts include recent conversation
+context (capped) so Ollama can answer in context.
 
 ### Autonomy and approvals
 

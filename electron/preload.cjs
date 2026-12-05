@@ -48,6 +48,7 @@ contextBridge.exposeInMainWorld('nexora', {
     void ipcRenderer
       .invoke('nexora:run-start', {
         prompt,
+        mode: config?.mode ?? 'ollama',
         model: config?.model ?? '',
         ollamaUrl: config?.ollamaUrl ?? '',
         autonomy: config?.autonomy ?? 'ask',

@@ -55,6 +55,7 @@ export interface AgentConfig {
   ollamaUrl?: string | null
   autonomy?: string | null
   messages?: AgentHistoryMessage[]
+  mode?: 'simulation' | 'local' | 'ollama'
 }
 
 export type AgentTransport = 'desktop' | 'ollama' | 'local' | 'remote' | 'simulation'
@@ -79,7 +80,7 @@ export function getAgentEndpoint(): string | null {
 }
 
 export function getAgentTransport(): AgentTransport {
-  if (typeof window !== 'undefined' && window.nexora?.isDesktop && loadOllamaSettings().mode === 'ollama') return 'desktop'
+  if (typeof window !== 'undefined' && window.nexora?.isDesktop && loadOllamaSettings().mode !== 'simulation') return 'desktop'
   if (ENV_AGENT_ENDPOINT) return 'remote'
   const settings = loadOllamaSettings()
   if (settings.mode === 'ollama') return 'ollama'
@@ -470,11 +471,12 @@ export function runAgent(
     ollamaUrl: settings.ollamaUrl,
     autonomy: readAutonomy(),
     messages: options.messages,
+    mode: settings.mode,
   }
 
   if (ENV_AGENT_ENDPOINT) return runRemoteAgent(ENV_AGENT_ENDPOINT, prompt, handlers, config)
 
-  if (typeof window !== 'undefined' && window.nexora?.run && settings.mode === 'ollama') {
+  if (typeof window !== 'undefined' && window.nexora?.run && settings.mode !== 'simulation') {
     return window.nexora.run(prompt, config, handlers)
   }
 
