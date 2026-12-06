@@ -46,9 +46,49 @@ export interface AgentRunResult {
   summary: string
 }
 
+interface PersistedAgentState {
+  messages: ChatMessage[]
+  task: AgentTask | null
+}
+
+const AGENT_STORAGE_KEY = 'nexora.agent'
+
+function loadPersistedAgentState(key: string): PersistedAgentState {
+  try {
+    const raw = localStorage.getItem(key)
+    if (!raw) return { messages: [], task: null }
+    const parsed = JSON.parse(raw) as Partial<PersistedAgentState>
+    const messages = Array.isArray(parsed.messages)
+      ? parsed.messages
+          .filter((m): m is ChatMessage => !!m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+          .map((m) => ({ ...m, streaming: false }))
+          .slice(-80)
+      : []
+    const task = parsed.task && typeof parsed.task === 'object' ? (parsed.task as AgentTask) : null
+    // Never restore a stuck "running" task after reload.
+    const safeTask =
+      task && (task.status === 'running' || task.status === 'pending')
+        ? {
+            ...task,
+            status: 'error' as const,
+            error: task.error || 'Interrupted by reload',
+            activity: 'Interrupted by reload',
+            finishedAt: task.finishedAt ?? Date.now(),
+            steps: Array.isArray(task.steps)
+              ? task.steps.map((s) => (s.status === 'running' ? { ...s, status: 'error' as const } : s))
+              : [],
+          }
+        : task
+    return { messages, task: safeTask }
+  } catch {
+    return { messages: [], task: null }
+  }
+}
+
 export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent {
-  const [messages, setMessages] = useState<ChatMessage[]>([])
-  const [task, setTask] = useState<AgentTask | null>(null)
+  const initial = useState(() => loadPersistedAgentState(AGENT_STORAGE_KEY))[0]
+  const [messages, setMessages] = useState<ChatMessage[]>(initial.messages)
+  const [task, setTask] = useState<AgentTask | null>(initial.task)
   const [status, setStatus] = useState<OrbState>('idle')
   const [busy, setBusy] = useState(false)
   const [approval, setApproval] = useState<ApprovalRequest | null>(null)
@@ -65,6 +105,21 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
   useEffect(() => {
     messagesRef.current = messages
   }, [messages])
+
+  useEffect(() => {
+    if (busy) return
+    const timer = window.setTimeout(() => {
+      try {
+        localStorage.setItem(
+          AGENT_STORAGE_KEY,
+          JSON.stringify({ messages: messages.slice(-80), task } satisfies PersistedAgentState),
+        )
+      } catch {
+        // ignore storage quota / privacy mode
+      }
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [messages, task, busy])
 
   useEffect(() => {
     onRunEndRef.current = onRunEnd
@@ -220,6 +275,7 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     setApproval(null)
     busyRef.current = false
     taskRef.current = null
+    messagesRef.current = []
     setMessages([])
     setTask(null)
     setStatus('idle')

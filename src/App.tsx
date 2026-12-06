@@ -110,6 +110,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
+  useEffect(() => {
+    if (agent.approval) setPanelOpen(true)
+  }, [agent.approval])
+
   const navigate = (next: ViewId) => {
     if (next === 'new-chat') {
       agent.reset()
