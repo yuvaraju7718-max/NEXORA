@@ -260,6 +260,37 @@ const TOOL_DETAIL = {
   help: 'Describing the available local tools',
 }
 
+function toolDetailForIntent(intent) {
+  switch (intent.kind) {
+    case 'tree':
+      return `Path: ${intent.target || '.'}`
+    case 'read':
+      return `File: ${intent.target}${intent.startLine ? ` (lines ${intent.startLine}-${intent.endLine ?? 'end'})` : ''}`
+    case 'search':
+      return `Query: ${intent.query}`
+    case 'grep':
+      return `Query: ${intent.query}${intent.target && intent.target !== '.' ? ` in ${intent.target}` : ''}`
+    case 'write':
+      return `File: ${intent.target} (${formatBytes(String(intent.content ?? '').length)} payload)`
+    case 'append':
+      return `File: ${intent.target} (${formatBytes(String(intent.content ?? '').length)} payload)`
+    case 'edit':
+      return `File: ${intent.target}${intent.all ? ' (all occurrences)' : ''}`
+    case 'mkdir':
+      return `Path: ${intent.target}`
+    case 'stat':
+      return `Path: ${intent.target}`
+    case 'scripts':
+      return 'Read package.json scripts'
+    case 'script':
+      return `Script: ${intent.script}`
+    case 'command':
+      return `Command: ${String(intent.command ?? '').slice(0, 160)}`
+    default:
+      return TOOL_DETAIL[intent.kind] ?? 'Local tool'
+  }
+}
+
 function taskTitle(intent) {
   switch (intent.kind) {
     case 'tree':
@@ -299,7 +330,7 @@ export function createTask(prompt, intent) {
     status: 'pending',
     steps: [
       { id: 'step-0', title: validateTitle, detail: 'Applying Autonomy and safety policy', status: 'pending' },
-      { id: 'step-1', title: TOOL_LABEL[intent.kind] ?? 'Run tool', detail: TOOL_DETAIL[intent.kind], status: 'pending' },
+      { id: 'step-1', title: TOOL_LABEL[intent.kind] ?? 'Run tool', detail: toolDetailForIntent(intent), status: 'pending' },
       { id: 'step-2', title: 'Report output', detail: 'Streaming results', status: 'pending' },
     ],
     activity: 'Preparing…',

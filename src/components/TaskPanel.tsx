@@ -202,7 +202,9 @@ export function TaskPanel({
                         {step.title}
                       </p>
                       {step.detail ? (
-                        <p className="mt-0.5 truncate text-[11px] text-muted">{step.detail}</p>
+                        <p className={cn('mt-0.5 text-[11px] text-muted', step.status === 'running' ? 'line-clamp-2 whitespace-pre-wrap break-words' : 'truncate')}>
+                          {step.detail}
+                        </p>
                       ) : null}
                     </div>
                   </li>
