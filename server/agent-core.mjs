@@ -407,12 +407,29 @@ function createInitialTask() {
   }
 }
 
+function toolDetail(name, args) {
+  switch (name) {
+    case 'list_tree': return `Path: ${args.path || '.'}`
+    case 'read_file': return args.path ? `File: ${args.path}${args.start_line ? ` (lines ${args.start_line}-${args.end_line ?? 'end'})` : ''}` : 'Read-only workspace tool'
+    case 'search_paths': return `Query: ${args.query ?? ''}`
+    case 'search_contents': return `Query: ${args.query ?? ''}${args.path ? ` in ${args.path}` : ''}`
+    case 'stat_path': return `Path: ${args.path ?? ''}`
+    case 'package_scripts': return 'Read package.json scripts'
+    case 'write_file': return `File: ${args.path ?? ''} (${formatBytes(String(args.content ?? '').length)} payload)`
+    case 'append_file': return `File: ${args.path ?? ''} (${formatBytes(String(args.content ?? '').length)} payload)`
+    case 'edit_file': return `File: ${args.path ?? ''}${args.all ? ' (all occurrences)' : ''}`
+    case 'make_dir': return `Path: ${args.path ?? ''}`
+    case 'run_command': return `Command: ${String(args.command ?? '').slice(0, 120)}`
+    default: return READ_ONLY_TOOLS.has(name) ? 'Read-only workspace tool' : 'Workspace tool (autonomy enforced)'
+  }
+}
+
 function ensureToolStep(task, name, args) {
   const genericIdx = task.steps.findIndex((s) => s.id === 'step-1' && s.title === 'Run with tools')
   const step = {
     id: `tool-${task.steps.length}-${randomUUID().slice(0, 8)}`,
     title: toolTitle(name, args),
-    detail: READ_ONLY_TOOLS.has(name) ? 'Read-only workspace tool' : 'Workspace tool (autonomy enforced)',
+    detail: toolDetail(name, args),
     status: 'running',
   }
   if (genericIdx !== -1) {
