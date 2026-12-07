@@ -424,6 +424,35 @@ function toolDetail(name, args) {
   }
 }
 
+function toolOutcome(name, result) {
+  if (!result || typeof result !== 'object') return ''
+  switch (name) {
+    case 'list_tree':
+      return `${Array.isArray(result.entries) ? result.entries.length : 0} entries`
+    case 'read_file':
+      return `${formatBytes(Number(result.size ?? 0))}${result.truncated ? ' · truncated' : ''}`
+    case 'search_paths':
+    case 'search_contents':
+      return `${Array.isArray(result.hits) ? result.hits.length : 0} match(es)`
+    case 'stat_path':
+      return `${result.type} · ${formatBytes(Number(result.size ?? 0))}`
+    case 'package_scripts':
+      return `${Object.keys(result.scripts ?? {}).length} script(s)`
+    case 'write_file':
+      return `${formatBytes(Number(result.bytes ?? 0))} written${result.created ? ' · new file' : ''}`
+    case 'append_file':
+      return `${formatBytes(Number(result.bytes ?? 0))} appended`
+    case 'edit_file':
+      return `${Number(result.replacements ?? 0)} replacement(s)`
+    case 'make_dir':
+      return result.created ? 'created' : 'already existed'
+    case 'run_command':
+      return `exit ${result.code}`
+    default:
+      return ''
+  }
+}
+
 function ensureToolStep(task, name, args) {
   const genericIdx = task.steps.findIndex((s) => s.id === 'step-1' && s.title === 'Run with tools')
   const step = {
@@ -587,7 +616,8 @@ export async function runOllamaAgent({ prompt, model, ollamaUrl, autonomy = 'ask
           emitTask()
           result = await executeTool(name, args, root, signal)
           step.status = 'completed'
-          step.detail = READ_ONLY_TOOLS.has(name) ? 'Completed' : 'Completed (approved by autonomy policy)'
+          const outcome = toolOutcome(name, result)
+          step.detail = outcome ? `${toolDetail(name, args)} · ${outcome}` : toolDetail(name, args)
         } catch (err) {
           if (signal?.aborted) return
           step.status = 'error'
@@ -598,6 +628,10 @@ export async function runOllamaAgent({ prompt, model, ollamaUrl, autonomy = 'ask
 
         messages.push({ role: 'tool', content: toolResultString(name, result) })
       }
+
+      if (signal?.aborted) return
+      task.activity = 'Reviewing tool results'
+      emitTask()
 
       if (round === MAX_TOOL_ROUNDS - 1) {
         safeEmit({ type: 'token', delta: '\n\n[Stopped after reaching the tool-call limit.]' })

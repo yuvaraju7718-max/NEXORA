@@ -98,9 +98,14 @@ export function Workspace({
             <div className="mt-2.5 flex items-center justify-between gap-3 rounded-xl border border-[rgb(var(--accent)/0.3)] bg-[rgb(var(--accent)/0.08)] px-3 py-2 xl:hidden">
               <div className="flex min-w-0 items-center gap-2">
                 <ShieldAlert size={14} strokeWidth={1.9} className="shrink-0 text-[rgb(var(--accent))]" />
-                <p className="truncate text-[11.5px] text-muted">
-                  Approval required: <span className="font-medium text-[rgb(var(--ink))]">{agent.approval.title}</span>
-                </p>
+                <div className="min-w-0">
+                  <p className="truncate text-[11.5px] text-muted">
+                    Approval required: <span className="font-medium text-[rgb(var(--ink))]">{agent.approval.title}</span>
+                  </p>
+                  {agent.approval.detail ? (
+                    <p className="mt-0.5 truncate text-[10.5px] text-muted/80">{agent.approval.detail}</p>
+                  ) : null}
+                </div>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
                 <Button variant="primary" size="sm" onClick={() => agent.respond('approve')}>
