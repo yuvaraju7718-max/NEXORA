@@ -455,18 +455,50 @@ function fenced(text) {
   return '```\n' + String(text).replace(/```/g, '``\\`') + '\n```'
 }
 
+function intentOutcome(intent, result) {
+  switch (intent.kind) {
+    case 'tree':
+      return `${Array.isArray(result?.entries) ? result.entries.length : 0} entries`
+    case 'read':
+      return `${formatBytes(Number(result?.size ?? 0))}${result?.truncated ? ' · truncated' : ''}`
+    case 'search':
+    case 'grep':
+      return `${Array.isArray(result) ? result.length : 0} match(es)`
+    case 'write':
+      return `${formatBytes(Number(result?.bytes ?? 0))} written${result?.created ? ' · new file' : ''}`
+    case 'append':
+      return `${formatBytes(Number(result?.bytes ?? 0))} appended`
+    case 'edit':
+      return `${Number(result?.replacements ?? 0)} replacement(s)`
+    case 'mkdir':
+      return result?.created ? 'created' : 'already existed'
+    case 'stat':
+      return `${result?.type ?? 'path'} · ${formatBytes(Number(result?.size ?? 0))}`
+    case 'scripts':
+      return `${Object.keys(result?.scripts ?? {}).length} script(s)`
+    case 'script':
+    case 'command':
+      return `exit ${result?.code ?? 0}`
+    case 'help':
+      return 'ready'
+    default:
+      return ''
+  }
+}
+
 async function executeIntent(intent, context) {
   const { workdir, signal, setActivity } = context
 
   switch (intent.kind) {
     case 'tree': {
-      const { rel, entries } = await listTree(workdir, intent.target, 2)
+      const result = await listTree(workdir, intent.target, 2)
+      const { rel, entries } = result
       const lines = [`Workspace tree for \`${rel}\`:\n`, ...entries.map((entry) => `- ${entry}`)]
       if (!entries.length) lines.push('(empty)')
       if (entries.length >= LIMITS.MAX_TREE_ENTRIES) {
         lines.push(`\n…showing first ${LIMITS.MAX_TREE_ENTRIES} entries.`)
       }
-      return lines.join('\n')
+      return { text: lines.join('\n'), outcome: intentOutcome(intent, result) }
     }
 
     case 'read': {
@@ -477,26 +509,34 @@ async function executeIntent(intent, context) {
       const label = file.range
         ? `lines ${file.range.from}–${file.range.to} of ${file.range.total}`
         : `${formatBytes(file.size)}`
-      return (
-        `File \`${file.rel}\` (${label}${file.truncated ? ' · truncated' : ''}):\n\n` +
-        fenced(file.text || '(empty file)')
-      )
+      return {
+        text:
+          `File \`${file.rel}\` (${label}${file.truncated ? ' · truncated' : ''}):\n\n` +
+          fenced(file.text || '(empty file)'),
+        outcome: intentOutcome(intent, file),
+      }
     }
 
     case 'search': {
       const hits = await searchPaths(workdir, intent.query, intent.target)
-      return hits.length
-        ? `Found ${hits.length} path match(es) for "${intent.query}":\n\n${hits.map((hit) => `- ${hit}`).join('\n')}`
-        : `No files matched "${intent.query}" in the workspace.`
+      return {
+        text: hits.length
+          ? `Found ${hits.length} path match(es) for "${intent.query}":\n\n${hits.map((hit) => `- ${hit}`).join('\n')}`
+          : `No files matched "${intent.query}" in the workspace.`,
+        outcome: intentOutcome(intent, hits),
+      }
     }
 
     case 'grep': {
       const hits = await searchContents(workdir, intent.query, intent.target)
-      return hits.length
-        ? `Found ${hits.length} content match(es) for "${intent.query}":\n\n${hits
-            .map((hit) => `- \`${hit.path}:${hit.line}\` ${hit.text}`)
-            .join('\n')}`
-        : `No file contents matched "${intent.query}".`
+      return {
+        text: hits.length
+          ? `Found ${hits.length} content match(es) for "${intent.query}":\n\n${hits
+              .map((hit) => `- \`${hit.path}:${hit.line}\` ${hit.text}`)
+              .join('\n')}`
+          : `No file contents matched "${intent.query}".`,
+        outcome: intentOutcome(intent, hits),
+      }
     }
 
     case 'write':
@@ -508,40 +548,54 @@ async function executeIntent(intent, context) {
       const preview = intent.content.trim()
         ? `\n\n${fenced(intent.content.slice(0, 800))}`
         : ''
-      return `${action} \`${result.rel}\` (${formatBytes(result.bytes)}${result.created ? ' · new file' : ''}).${preview}`
+      return {
+        text: `${action} \`${result.rel}\` (${formatBytes(result.bytes)}${result.created ? ' · new file' : ''}).${preview}`,
+        outcome: intentOutcome(intent, result),
+      }
     }
 
     case 'edit': {
       const result = await editFileSafe(workdir, intent.target, intent.find, intent.replace, {
         all: intent.all,
       })
-      return `Updated \`${result.rel}\` — ${result.replacements} replacement(s).`
+      return {
+        text: `Updated \`${result.rel}\` — ${result.replacements} replacement(s).`,
+        outcome: intentOutcome(intent, result),
+      }
     }
 
     case 'mkdir': {
       const result = await makeDirSafe(workdir, intent.target)
-      return result.created ? `Created directory \`${result.rel}\`.` : `Directory \`${result.rel}\` already exists.`
+      return {
+        text: result.created ? `Created directory \`${result.rel}\`.` : `Directory \`${result.rel}\` already exists.`,
+        outcome: intentOutcome(intent, result),
+      }
     }
 
     case 'stat': {
       const info = await statPathSafe(workdir, intent.target)
-      return [
-        `Path \`${info.rel}\``,
-        `- Type: ${info.type}`,
-        `- Size: ${formatBytes(info.size)}`,
-        `- Modified: ${info.modified}`,
-      ].join('\n')
+      return {
+        text: [
+          `Path \`${info.rel}\``,
+          `- Type: ${info.type}`,
+          `- Size: ${formatBytes(info.size)}`,
+          `- Modified: ${info.modified}`,
+        ].join('\n'),
+        outcome: intentOutcome(intent, info),
+      }
     }
 
     case 'scripts': {
       const pkg = await readPackageScripts(workdir)
       const names = Object.keys(pkg.scripts)
-      return (
-        `Package scripts${pkg.name ? ` for \`${pkg.name}\`` : ''} (${pkg.manager}):\n\n` +
-        (names.length
-          ? names.map((name) => `- \`${pkg.manager} run ${name}\` — ${pkg.scripts[name]}`).join('\n')
-          : '_No scripts defined in package.json._')
-      )
+      return {
+        text:
+          `Package scripts${pkg.name ? ` for \`${pkg.name}\`` : ''} (${pkg.manager}):\n\n` +
+          (names.length
+            ? names.map((name) => `- \`${pkg.manager} run ${name}\` — ${pkg.scripts[name]}`).join('\n')
+            : '_No scripts defined in package.json._'),
+        outcome: intentOutcome(intent, pkg),
+      }
     }
 
     case 'script': {
@@ -555,46 +609,53 @@ async function executeIntent(intent, context) {
       }
       setActivity(`Running ${pkg.manager} run ${intent.script}`)
       const result = await runCommand(`${pkg.manager} run ${intent.script}`, workdir, signal)
-      return (
-        `$ ${pkg.manager} run ${intent.script}\nExit code: ${result.code}\n\n` +
-        fenced(result.output || '(no output)')
-      )
+      return {
+        text:
+          `$ ${pkg.manager} run ${intent.script}\nExit code: ${result.code}\n\n` +
+          fenced(result.output || '(no output)'),
+        outcome: intentOutcome(intent, result),
+      }
     }
 
     case 'command': {
       if (isDeniedCommand(intent.command)) throw new Error('Command blocked by safety policy.')
       const result = await runCommand(intent.command, workdir, signal)
-      return (
-        `Command: \`${intent.command}\`\nExit code: ${result.code}\n\n` +
-        fenced(result.output || '(no output)')
-      )
+      return {
+        text:
+          `Command: \`${intent.command}\`\nExit code: ${result.code}\n\n` +
+          fenced(result.output || '(no output)'),
+        outcome: intentOutcome(intent, result),
+      }
     }
 
     default: {
       const { entries } = await listTree(workdir, '.', 1)
-      return [
-        'I run real local workspace tools with no API key.',
-        '',
-        'Read-only (always allowed):',
-        '- `list files`',
-        '- `read README.md`',
-        '- `read src/App.tsx lines 1-40`',
-        '- `search agent`',
-        '- `grep "useState" in src`',
-        '- `stat package.json`',
-        '- `package scripts`',
-        '',
-        'Change the workspace (Ask needs approval, Auto runs directly):',
-        '- `write notes.md: hello world`',
-        '- `append notes.md: more text`',
-        '- `replace "old" with "new" in notes.md`',
-        '- `mkdir src/components`',
-        '- `run: git status --short`',
-        '- `script build`',
-        '',
-        'Current workspace top level:',
-        ...entries.slice(0, 20).map((entry) => `- ${entry}`),
-      ].join('\n')
+      return {
+        text: [
+          'I run real local workspace tools with no API key.',
+          '',
+          'Read-only (always allowed):',
+          '- `list files`',
+          '- `read README.md`',
+          '- `read src/App.tsx lines 1-40`',
+          '- `search agent`',
+          '- `grep "useState" in src`',
+          '- `stat package.json`',
+          '- `package scripts`',
+          '',
+          'Change the workspace (Ask needs approval, Auto runs directly):',
+          '- `write notes.md: hello world`',
+          '- `append notes.md: more text`',
+          '- `replace "old" with "new" in notes.md`',
+          '- `mkdir src/components`',
+          '- `run: git status --short`',
+          '- `script build`',
+          '',
+          'Current workspace top level:',
+          ...entries.slice(0, 20).map((entry) => `- ${entry}`),
+        ].join('\n'),
+        outcome: intentOutcome('help', { entries }),
+      }
     }
   }
 }
@@ -642,13 +703,17 @@ export async function runLocalToolAgent({ prompt, workdir = process.cwd(), auton
     setActivity(activityFor(intent))
     emitTask(safeEmit, task)
 
-    const delta = await executeIntent(intent, { workdir, signal, setActivity })
+    const result = await executeIntent(intent, { workdir, signal, setActivity })
     if (signal?.aborted) return
 
+    const text = typeof result === 'string' ? result : result?.text ?? ''
+    const outcome = typeof result === 'object' && result ? result.outcome : ''
     task.steps[1].status = 'completed'
+    task.steps[1].detail = outcome ? `${toolDetailForIntent(intent)} · ${outcome}` : toolDetailForIntent(intent)
     task.steps[2].status = 'running'
     setActivity('Reporting output')
-    if (delta) safeEmit({ type: 'token', delta })
+    emitTask(safeEmit, task)
+    if (text) safeEmit({ type: 'token', delta: text })
 
     if (signal?.aborted) return
     for (const step of task.steps) if (step.status !== 'completed') step.status = 'completed'
