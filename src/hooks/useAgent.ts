@@ -6,13 +6,12 @@ import { uid } from '../lib/cn'
 const MAX_HISTORY_MESSAGES = 16
 const MAX_HISTORY_CHARS = 12_000
 
-function buildHistory(messages: ChatMessage[], prompt: string) {
+function buildHistory(messages: ChatMessage[]) {
   const trimmed = messages
     .filter((m) => (m.role === 'user' || m.role === 'assistant') && m.content.trim() && !m.streaming)
     .map((m) => ({ role: m.role, content: m.content.trim() }))
 
-  const next = [...trimmed, { role: 'user' as const, content: prompt }]
-  const capped = next.slice(-MAX_HISTORY_MESSAGES)
+  const capped = trimmed.slice(-MAX_HISTORY_MESSAGES)
 
   let total = 0
   const out: Array<{ role: 'user' | 'assistant'; content: string }> = []
@@ -162,7 +161,7 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     approvalRef.current = null
     setApproval(null)
 
-    const history = buildHistory(messagesRef.current, prompt)
+    const history = buildHistory(messagesRef.current)
 
     setMessages((prev) => [
       ...prev,
