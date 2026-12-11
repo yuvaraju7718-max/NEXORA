@@ -18,7 +18,7 @@ import {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const snapshot = (task) => JSON.parse(JSON.stringify(task))
 
-const READ_ONLY = new Set(['tree', 'read', 'search', 'grep', 'stat', 'scripts', 'help'])
+const READ_ONLY = new Set(['tree', 'read', 'search', 'grep', 'stat', 'scripts', 'help', 'pwd'])
 
 /* ------------------------------------------------------------------ */
 /*  Natural-language parsing                                           */
@@ -83,6 +83,10 @@ export function parseIntent(prompt) {
 
   if (/^(?:package\s+scripts|npm\s+scripts|list\s+scripts|show\s+scripts|scripts)\b/.test(lower)) {
     return { kind: 'scripts' }
+  }
+
+  if (/^(?:pwd|cwd|where am i|workspace path|current workspace)\b/i.test(p)) {
+    return { kind: 'pwd' }
   }
 
   const scriptMatch = p.match(/^(?:run\s+script|script|package\s+script)\s+["'`]?([^\s"'`]+)["'`]?\s*$/i)
@@ -187,15 +191,20 @@ export function parseIntent(prompt) {
     /^(?:show|what(?:'s| is)?\s+in)\s+(?:the\s+)?(?:files|workspace|folder|directory|tree|project)\b/i.test(p) ||
     /\b(folder structure|workspace files|list files)\b/i.test(lower)
   ) {
+    const depthMatch = p.match(/\b(?:depth|level)\s*(?:=|:)?\s*(\d)\b/i)
+    const depth = depthMatch ? Math.max(0, Math.min(4, Number(depthMatch[1]))) : 2
     const inMatch = p.match(/(?:\bin|\bunder|\bfor)\s+(["'`]?)([^\s"'`]+)\1/i)
     let target = inMatch?.[2] ?? '.'
     if (RESERVED_TARGETS.test(target)) target = '.'
     if (target === '.') {
-      const after = p.replace(/^(?:list|ls|dir|tree)\b\s*/i, '')
+      const after = p
+        .replace(/^(?:list|ls|dir|tree)\b\s*/i, '')
+        .replace(/\b(?:depth|level)\s*(?:=|:)?\s*\d\b/i, '')
+        .trim()
       const candidate = takePath(after).path
-      if (candidate && !RESERVED_TARGETS.test(candidate)) target = candidate
+      if (candidate && !RESERVED_TARGETS.test(candidate) && !/^\d+$/.test(candidate)) target = candidate
     }
-    return { kind: 'tree', target }
+    return { kind: 'tree', target, depth }
   }
 
   const statMatch = p.match(/^(?:stat|info|details|describe)\s+(?:file\s+)?(.+)$/i)
@@ -241,6 +250,7 @@ const TOOL_LABEL = {
   scripts: 'List package scripts',
   script: 'Run package script',
   command: 'Run command',
+  pwd: 'Show workspace path',
   help: 'Explain capabilities',
 }
 
@@ -257,13 +267,14 @@ const TOOL_DETAIL = {
   scripts: 'Reading scripts from package.json',
   script: 'Running a package.json script',
   command: 'Running in the workspace with a 60s timeout',
+  pwd: 'Showing the current workspace root',
   help: 'Describing the available local tools',
 }
 
 function toolDetailForIntent(intent) {
   switch (intent.kind) {
     case 'tree':
-      return `Path: ${intent.target || '.'}`
+      return `Path: ${intent.target || '.'}${intent.depth && intent.depth !== 2 ? ` (depth ${intent.depth})` : ''}`
     case 'read':
       return `File: ${intent.target}${intent.startLine ? ` (lines ${intent.startLine}-${intent.endLine ?? 'end'})` : ''}`
     case 'search':
@@ -286,6 +297,8 @@ function toolDetailForIntent(intent) {
       return `Script: ${intent.script}`
     case 'command':
       return `Command: ${String(intent.command ?? '').slice(0, 160)}`
+    case 'pwd':
+      return 'Workspace root'
     default:
       return TOOL_DETAIL[intent.kind] ?? 'Local tool'
   }
@@ -317,6 +330,8 @@ function taskTitle(intent) {
       return `Run script ${intent.script}`
     case 'command':
       return 'Run workspace command'
+    case 'pwd':
+      return 'Show workspace path'
     default:
       return 'Local agent help'
   }
@@ -442,6 +457,8 @@ function activityFor(intent) {
       return `Running script ${intent.script}`
     case 'command':
       return `Running: ${intent.command}`
+    case 'pwd':
+      return 'Checking workspace path'
     default:
       return 'Preparing local help'
   }
@@ -491,9 +508,10 @@ async function executeIntent(intent, context) {
 
   switch (intent.kind) {
     case 'tree': {
-      const result = await listTree(workdir, intent.target, 2)
+      const depth = Number.isFinite(intent.depth) ? intent.depth : 2
+      const result = await listTree(workdir, intent.target, depth)
       const { rel, entries } = result
-      const lines = [`Workspace tree for \`${rel}\`:\n`, ...entries.map((entry) => `- ${entry}`)]
+      const lines = [`Workspace tree for \`${rel}\` (depth ${depth}):\n`, ...entries.map((entry) => `- ${entry}`)]
       if (!entries.length) lines.push('(empty)')
       if (entries.length >= LIMITS.MAX_TREE_ENTRIES) {
         lines.push(`\n…showing first ${LIMITS.MAX_TREE_ENTRIES} entries.`)
@@ -628,6 +646,13 @@ async function executeIntent(intent, context) {
       }
     }
 
+    case 'pwd': {
+      return {
+        text: `Workspace root: \`${workdir}\``,
+        outcome: 'workspace root',
+      }
+    }
+
     default: {
       const { entries } = await listTree(workdir, '.', 1)
       return {
@@ -635,13 +660,14 @@ async function executeIntent(intent, context) {
           'I run real local workspace tools with no API key.',
           '',
           'Read-only (always allowed):',
-          '- `list files`',
+          '- `list files` / `list src depth 2`',
           '- `read README.md`',
           '- `read src/App.tsx lines 1-40`',
           '- `search agent`',
           '- `grep "useState" in src`',
           '- `stat package.json`',
           '- `package scripts`',
+          '- `pwd`',
           '',
           'Change the workspace (Ask needs approval, Auto runs directly):',
           '- `write notes.md: hello world`',
