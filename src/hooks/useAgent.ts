@@ -109,10 +109,14 @@ export function useAgent(onRunEnd?: (result: AgentRunResult) => void): UseAgent 
     if (busy) return
     const timer = window.setTimeout(() => {
       try {
-        localStorage.setItem(
-          AGENT_STORAGE_KEY,
-          JSON.stringify({ messages: messages.slice(-80), task } satisfies PersistedAgentState),
-        )
+        if (messages.length === 0 && !task) {
+          localStorage.removeItem(AGENT_STORAGE_KEY)
+        } else {
+          localStorage.setItem(
+            AGENT_STORAGE_KEY,
+            JSON.stringify({ messages: messages.slice(-80), task } satisfies PersistedAgentState),
+          )
+        }
       } catch {
         // ignore storage quota / privacy mode
       }
