@@ -1,9 +1,44 @@
+import { useState } from 'react'
+import { Check, Copy } from 'lucide-react'
 import { motion } from 'framer-motion'
 import type { ChatMessage, OrbState } from '../types'
 import { formatTime } from '../lib/cn'
 import { Orb } from './Orb'
 
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    return true
+  } catch {
+    // Fall back for denied clipboard permission / older embedded browsers.
+    try {
+      const field = document.createElement('textarea')
+      field.value = text
+      field.setAttribute('readonly', '')
+      field.style.position = 'fixed'
+      field.style.opacity = '0'
+      document.body.appendChild(field)
+      field.select()
+      const ok = document.execCommand('copy')
+      document.body.removeChild(field)
+      return ok
+    } catch {
+      return false
+    }
+  }
+}
+
 function AssistantRow({ message, status }: { message: ChatMessage; status: OrbState }) {
+  const [copied, setCopied] = useState(false)
+
+  const copy = async () => {
+    if (!message.content || message.streaming) return
+    if (await copyText(message.content)) {
+      setCopied(true)
+      window.setTimeout(() => setCopied(false), 1400)
+    }
+  }
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 10 }}
@@ -13,9 +48,21 @@ function AssistantRow({ message, status }: { message: ChatMessage; status: OrbSt
     >
       <Orb state={message.streaming ? 'thinking' : status} size={34} float={false} />
       <div className="min-w-0 flex-1">
-        <div className="mb-1.5 flex items-baseline gap-2">
+        <div className="mb-1.5 flex items-center gap-2">
           <span className="text-[12.5px] font-medium">NEXORA</span>
           <span className="text-[10.5px] text-muted">{formatTime(message.createdAt)}</span>
+          {!message.streaming && message.content ? (
+            <button
+              type="button"
+              onClick={copy}
+              aria-label={copied ? 'Copied response' : 'Copy response'}
+              title={copied ? 'Copied' : 'Copy response'}
+              className="ml-auto inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[10.5px] text-muted transition-colors hover:bg-[rgb(var(--glass-tint)/0.08)] hover:text-[rgb(var(--ink))] focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[rgb(var(--accent))]"
+            >
+              {copied ? <Check size={12} strokeWidth={2.2} /> : <Copy size={12} strokeWidth={1.9} />}
+              {copied ? 'Copied' : 'Copy'}
+            </button>
+          ) : null}
         </div>
         <div className="bubble-agent max-w-[78ch] rounded-2xl px-4 py-3 text-[13.5px] leading-relaxed text-[rgb(var(--ink))]">
           <span className="whitespace-pre-wrap">
