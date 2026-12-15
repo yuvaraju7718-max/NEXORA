@@ -632,6 +632,7 @@ async function executeIntent(intent, context) {
           `$ ${pkg.manager} run ${intent.script}\nExit code: ${result.code}\n\n` +
           fenced(result.output || '(no output)'),
         outcome: intentOutcome(intent, result),
+        error: result.code === 0 ? '' : `Script exited with code ${result.code}`,
       }
     }
 
@@ -643,6 +644,7 @@ async function executeIntent(intent, context) {
           `Command: \`${intent.command}\`\nExit code: ${result.code}\n\n` +
           fenced(result.output || '(no output)'),
         outcome: intentOutcome(intent, result),
+        error: result.code === 0 ? '' : `Command exited with code ${result.code}`,
       }
     }
 
@@ -734,12 +736,16 @@ export async function runLocalToolAgent({ prompt, workdir = process.cwd(), auton
 
     const text = typeof result === 'string' ? result : result?.text ?? ''
     const outcome = typeof result === 'object' && result ? result.outcome : ''
-    task.steps[1].status = 'completed'
+    const failure = typeof result === 'object' && result ? result.error : ''
+
+    task.steps[1].status = failure ? 'error' : 'completed'
     task.steps[1].detail = outcome ? `${toolDetailForIntent(intent)} · ${outcome}` : toolDetailForIntent(intent)
     task.steps[2].status = 'running'
-    setActivity('Reporting output')
+    setActivity(failure ? 'Reporting failure' : 'Reporting output')
     emitTask(safeEmit, task)
     if (text) safeEmit({ type: 'token', delta: text })
+
+    if (failure) throw new Error(failure)
 
     if (signal?.aborted) return
     for (const step of task.steps) if (step.status !== 'completed') step.status = 'completed'
