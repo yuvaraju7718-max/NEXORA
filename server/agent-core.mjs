@@ -615,9 +615,11 @@ export async function runOllamaAgent({ prompt, model, ollamaUrl, autonomy = 'ask
           step.status = 'running'
           emitTask()
           result = await executeTool(name, args, root, signal)
-          step.status = 'completed'
           const outcome = toolOutcome(name, result)
-          step.detail = outcome ? `${toolDetail(name, args)} · ${outcome}` : toolDetail(name, args)
+          const commandFailed = name === 'run_command' && Number(result?.code ?? 0) !== 0
+          step.status = commandFailed ? 'error' : 'completed'
+          const detail = outcome ? `${toolDetail(name, args)} · ${outcome}` : toolDetail(name, args)
+          step.detail = commandFailed ? `${detail} · failed` : detail
         } catch (err) {
           if (signal?.aborted) return
           step.status = 'error'
